@@ -20,6 +20,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.Save
+import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -65,6 +66,7 @@ fun ReaderPageActionsDialog(
     onSetAsCover: () -> Unit,
     onShare: (Boolean) -> Unit,
     onSave: () -> Unit,
+    onTranslate: () -> Unit = {},
     buttonColorValue: Int,
     labelColorValue: Int,
     onButtonColorChange: (Int) -> Unit,
@@ -217,6 +219,18 @@ fun ReaderPageActionsDialog(
                         },
                     )
                 }
+
+                ReaderPageActionButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    title = "Traduzir página",
+                    icon = Icons.Outlined.Translate,
+                    buttonColor = buttonColor,
+                    labelColor = labelColor,
+                    onClick = {
+                        onTranslate()
+                        onDismissRequest()
+                    },
+                )
 
                 TextButton(
                     onClick = { showColorSettings = !showColorSettings },

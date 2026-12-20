@@ -280,6 +280,10 @@
                 android:resource="@xml/s_pen_actions" />
         </activity>
         <activity
+            android:name="eu.kanade.tachiyomi.ui.reader.translate.FireonTranslateActivity"
+            android:exported="false"
+            android:theme="@style/Theme.Tachiyomi" />
+        <activity
             android:name="eu.kanade.tachiyomi.ui.player.PlayerActivity"
             android:autoRemoveFromRecents="true"
             android:configChanges="orientation|screenLayout|screenSize|smallestScreenSize|keyboardHidden|keyboard|uiMode"

@@ -2010,6 +2010,23 @@ class ReaderViewModel @JvmOverloads constructor(
      * get a path to the file and it has to be decompressed somewhere first. Only the last shared
      * image will be kept so it won't be taking lots of internal disk space.
      */
+    fun prepareTranslatePage(onReady: (String) -> Unit) {
+        val page = (state.value.dialog as? Dialog.PageActions)?.page
+        if (page?.status != Page.State.READY) return
+        val stream = page.stream ?: return
+        val context = Injekt.get<Application>()
+        viewModelScope.launchNonCancellable {
+            try {
+                val dir = java.io.File(context.cacheDir, "fireon_translate").apply { mkdirs() }
+                val file = java.io.File(dir, "page_${System.currentTimeMillis()}.img")
+                stream().use { input -> file.outputStream().use { input.copyTo(it) } }
+                withUIContext { onReady(file.absolutePath) }
+            } catch (e: Throwable) {
+                logcat(LogPriority.ERROR, e)
+            }
+        }
+    }
+
     fun shareImage(copyToClipboard: Boolean) {
         val page = (state.value.dialog as? Dialog.PageActions)?.page
         if (page?.status != Page.State.READY) return

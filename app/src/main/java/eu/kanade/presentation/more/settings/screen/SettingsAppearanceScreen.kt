@@ -465,20 +465,6 @@ object SettingsAppearanceScreen : SearchableSettings {
             preferenceItems = buildList<Preference.PreferenceItem<out Any>> {
                 add(
                     Preference.PreferenceItem.SwitchPreference(
-                        preference = showAnimeSectionPref,
-                        title = stringResource(AYMR.strings.pref_show_anime_section),
-                        subtitle = if (!showMangaSection && !showNovelSection) {
-                            stringResource(AYMR.strings.pref_show_section_required)
-                        } else {
-                            null
-                        },
-                        onValueChanged = { newValue ->
-                            newValue || showMangaSection || showNovelSection
-                        },
-                    ),
-                )
-                add(
-                    Preference.PreferenceItem.SwitchPreference(
                         preference = showMangaSectionPref,
                         title = stringResource(AYMR.strings.pref_show_manga_section),
                         subtitle = if (!showAnimeSection && !showNovelSection) {

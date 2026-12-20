@@ -104,14 +104,7 @@ internal fun mainSettingsNavigationItems(): List<SettingsNavigationItem> = listO
         key = "ai_translator",
         titleRes = AYMR.strings.ai_translation_title,
         icon = Icons.Outlined.AutoAwesome,
-        screen = eu.kanade.presentation.more.settings.translation.AiTranslationSettingsScreen(),
-    ),
-    SettingsNavigationItem(
-        key = "player",
-        titleRes = AYMR.strings.label_player,
-        subtitleRes = AYMR.strings.pref_player_settings_summary,
-        icon = Icons.Outlined.VideoSettings,
-        screen = PlayerSettingsScreen(mainSettings = true),
+        screen = eu.kanade.presentation.more.settings.translation.FireonTranslatorSettingsScreen(),
     ),
     SettingsNavigationItem(
         key = "achievements",

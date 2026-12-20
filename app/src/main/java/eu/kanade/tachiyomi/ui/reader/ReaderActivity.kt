@@ -1005,6 +1005,16 @@ class ReaderActivity : BaseActivity() {
                                 onSetAsCover = viewModel::setAsCover,
                                 onShare = viewModel::shareImage,
                                 onSave = viewModel::saveImage,
+                                onTranslate = {
+                                    viewModel.prepareTranslatePage { path ->
+                                        startActivity(
+                                            android.content.Intent(
+                                                this@ReaderActivity,
+                                                eu.kanade.tachiyomi.ui.reader.translate.FireonTranslateActivity::class.java,
+                                            ).putExtra("page_path", path),
+                                        )
+                                    }
+                                },
                                 buttonColorValue = pageActionButtonColor,
                                 labelColorValue = pageActionLabelColor,
                                 onButtonColorChange = pageActionButtonColorPref::set,

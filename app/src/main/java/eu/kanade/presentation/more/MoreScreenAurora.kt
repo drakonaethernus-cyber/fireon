@@ -130,7 +130,6 @@ fun MoreScreenAurora(
         MoreEntry(MoreEntryId.MOVED_TAB, onClick = onClickAlt),
         if (showReelsEntry) MoreEntry(MoreEntryId.REELS, onClick = onReelsClick) else null,
         MoreEntry(MoreEntryId.SETTINGS, onClick = onSettingsClick),
-        MoreEntry(MoreEntryId.PLAYER_SETTINGS, onClick = onPlayerSettingsClick),
         MoreEntry(MoreEntryId.READER_MANGA, onClick = onMangaReaderSettingsClick),
         MoreEntry(MoreEntryId.READER_NOVEL, onClick = onNovelReaderSettingsClick),
         MoreEntry(MoreEntryId.QUOTES, onClick = onNovelQuotesClick),
