@@ -337,11 +337,14 @@ fun fireonDrawTranslations(source: Bitmap, blocks: List<FireonBlock>, translatio
         if (text.isBlank() || text.equals("[IGNORAR]", ignoreCase = true)) return@forEachIndexed
         if (text.equals(block.text, ignoreCase = true)) return@forEachIndexed
 
-        val bgColor = fireonSampleBackground(source, block.box)
+        val sampledBg = fireonSampleBackground(source, block.box)
+        val (preBalloon, _) = fireonDetectBalloon(source, block.box, sampledBg)
+        val bgColor = fireonSampleInsideBorder(source, preBalloon) ?: sampledBg
         // Detect the actual balloon around the text and its shape, so a round
         // balloon gets an oval cover and a square narration box gets a
         // rectangular cover, instead of a rectangle over everything.
         val (balloon, oval) = fireonDetectBalloon(source, block.box, bgColor)
+        // balloon bounds come from the traced black border when found.
         val cx = balloon.centerX()
         val cy = balloon.centerY()
         // Usable area for text: inscribed rectangle for an oval, almost the
@@ -437,6 +440,24 @@ private fun fireonLightFraction(
  * Returns the balloon bounds and whether it is oval.
  */
 fun fireonDetectBalloon(source: Bitmap, box: Rect, bgColor: Int): Pair<RectF, Boolean> {
+    // Closed black border first: it defines the balloon whatever its fill
+    // color is. Color expansion below is only a fallback.
+    val (traced, residuals) = fireonTraceBorder(source, box)
+    if (traced != null) {
+        val (ovalRes, squareRes, _) = residuals
+        val oval = when {
+            squareRes - ovalRes > 0.03f -> true
+            ovalRes - squareRes > 0.06f -> false
+            // Border path ambiguous: fall through to combined scoring on the
+            // traced bounds.
+            else -> fireonIsOvalBalloon(
+                source, bgColor,
+                traced.left.toInt(), traced.top.toInt(),
+                traced.right.toInt(), traced.bottom.toInt(), box,
+            )
+        }
+        return traced to oval
+    }
     val padX = maxOf(6, (box.width() * 0.10f).toInt())
     val padY = maxOf(5, (box.height() * 0.16f).toInt())
     var left = box.left - padX
@@ -587,6 +608,103 @@ private fun fireonHasTail(
     return false
 }
 
+
+
+/**
+ * Trace the closed black border around the letters, whatever the balloon
+ * background color is. Rays from the text center, starting outside the text
+ * box, stop at the first dark run: that is the border circuit. Returns the
+ * bounds of the traced circuit, oval/square residuals and hit count, or null
+ * bounds when too few rays found a border.
+ */
+private fun fireonTraceBorder(
+    bitmap: Bitmap, textBox: Rect,
+): Pair<RectF?, Triple<Float, Float, Int>> {
+    val cx = textBox.centerX().toFloat()
+    val cy = textBox.centerY().toFloat()
+    val maxR = maxOf(textBox.width(), textBox.height()) * 1.6f + 60f
+    val points = mutableListOf<Pair<Float, Float>>()
+    val rays = 64
+    for (i in 0 until rays) {
+        val angle = 2.0 * Math.PI * i / rays
+        val dx = kotlin.math.cos(angle).toFloat()
+        val dy = kotlin.math.sin(angle).toFloat()
+        val startR = minOf(
+            if (kotlin.math.abs(dx) > 0.01f) (textBox.width() / 2f + 3f) / kotlin.math.abs(dx) else Float.MAX_VALUE,
+            if (kotlin.math.abs(dy) > 0.01f) (textBox.height() / 2f + 3f) / kotlin.math.abs(dy) else Float.MAX_VALUE,
+        )
+        var darkRun = 0
+        var r = startR
+        while (r <= maxR) {
+            val x = (cx + dx * r).toInt()
+            val y = (cy + dy * r).toInt()
+            if (x !in 0 until bitmap.width || y !in 0 until bitmap.height) break
+            val c = bitmap.getPixel(x, y)
+            val lum = 0.299 * Color.red(c) + 0.587 * Color.green(c) + 0.114 * Color.blue(c)
+            if (lum < 95) {
+                darkRun++
+                if (darkRun >= 2) {
+                    points.add(cx + dx * (r - 1.5f) to cy + dy * (r - 1.5f))
+                    break
+                }
+            } else {
+                darkRun = 0
+            }
+            r += 1.5f
+        }
+    }
+    if (points.size < 16) return null to Triple(1f, 1f, points.size)
+    // Bounds from percentiles so tail rays and artwork hits do not stretch it.
+    val xs = points.map { it.first }.sorted()
+    val ys = points.map { it.second }.sorted()
+    fun pct(list: List<Float>, f: Float) = list[(list.size * f).toInt().coerceIn(0, list.size - 1)]
+    val bounds = RectF(pct(xs, 0.03f), pct(ys, 0.03f), pct(xs, 0.97f), pct(ys, 0.97f))
+    if (bounds.width() < textBox.width() * 0.9f || bounds.height() < textBox.height() * 0.9f) {
+        return null to Triple(1f, 1f, points.size)
+    }
+    val bcx = bounds.centerX()
+    val bcy = bounds.centerY()
+    val halfW = (bounds.width() / 2f).coerceAtLeast(8f)
+    val halfH = (bounds.height() / 2f).coerceAtLeast(8f)
+    var ovalErr = 0f
+    var squareErr = 0f
+    var used = 0
+    for ((x, y) in points) {
+        val u = (x - bcx) / halfW
+        val v = (y - bcy) / halfH
+        val ellipseDist = kotlin.math.sqrt(u * u + v * v)
+        val squareDist = maxOf(kotlin.math.abs(u), kotlin.math.abs(v))
+        if (ellipseDist > 1.45f && squareDist > 1.45f) continue
+        ovalErr += kotlin.math.abs(ellipseDist - 1f)
+        squareErr += kotlin.math.abs(squareDist - 1f)
+        used++
+    }
+    if (used < 12) return null to Triple(1f, 1f, used)
+    return bounds to Triple(ovalErr / used, squareErr / used, used)
+}
+
+/** Median fill color inside the traced border, ignoring dark letters/border. */
+fun fireonSampleInsideBorder(bitmap: Bitmap, bounds: RectF): Int? {
+    val samples = mutableListOf<Int>()
+    var y = bounds.top.toInt() + 4
+    while (y < bounds.bottom - 4) {
+        var x = bounds.left.toInt() + 4
+        while (x < bounds.right - 4) {
+            if (x in 0 until bitmap.width && y in 0 until bitmap.height) {
+                val c = bitmap.getPixel(x, y)
+                val lum = 0.299 * Color.red(c) + 0.587 * Color.green(c) + 0.114 * Color.blue(c)
+                if (lum > 95) samples.add(c)
+            }
+            x += 4
+        }
+        y += 4
+    }
+    if (samples.size < 12) return null
+    val r = samples.map { Color.red(it) }.sorted()[samples.size / 2]
+    val g = samples.map { Color.green(it) }.sorted()[samples.size / 2]
+    val b = samples.map { Color.blue(it) }.sorted()[samples.size / 2]
+    return Color.rgb(r, g, b)
+}
 
 /**
  * Principal shape signal, per Julian's observation: every balloon has black
