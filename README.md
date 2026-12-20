@@ -1,6 +1,6 @@
 <div align="center">
   <img src="app/src/main/res/drawable-nodpi/ic_launcher_foreground.png" alt="Tadami logo" width="160" />
-  <h1>Tadami</h1>
+  <h1>fireon</h1>
   <p><strong>A polished Aniyomi fork for anime, manga, and novels (ranobe).</strong></p>
   <p>
     <a href="https://github.com/andarcanum/Tadami-Aniyomi-fork/releases"><img src="https://img.shields.io/github/v/release/andarcanum/Tadami-Aniyomi-fork?display_name=tag" alt="Latest Release"></a>
