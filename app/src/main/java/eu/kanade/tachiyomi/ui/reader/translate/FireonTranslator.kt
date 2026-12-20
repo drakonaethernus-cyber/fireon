@@ -337,38 +337,56 @@ fun fireonDrawTranslations(source: Bitmap, blocks: List<FireonBlock>, translatio
         if (text.isBlank() || text.equals("[IGNORAR]", ignoreCase = true)) return@forEachIndexed
         if (text.equals(block.text, ignoreCase = true)) return@forEachIndexed
 
-        val padX = maxOf(5f, block.box.width() * 0.09f)
-        val padY = maxOf(4f, block.box.height() * 0.14f)
-        val coverW = block.box.width() + padX * 2
-        val coverH = block.box.height() + padY * 2
-        var size = (block.lineHeight * 0.95f).coerceIn(12f, 80f)
+        val bgColor = fireonSampleBackground(source, block.box)
+        // Detect the actual balloon around the text and its shape, so a round
+        // balloon gets an oval cover and a square narration box gets a
+        // rectangular cover, instead of a rectangle over everything.
+        val (balloon, oval) = fireonDetectBalloon(source, block.box, bgColor)
+        val cx = balloon.centerX()
+        val cy = balloon.centerY()
+        // Usable area for text: inscribed rectangle for an oval, almost the
+        // whole box for a rectangle.
+        val innerW = balloon.width() * if (oval) 0.74f else 0.92f
+        val innerH = balloon.height() * if (oval) 0.78f else 0.92f
+
+        var size = (block.lineHeight * 1.05f).coerceIn(12f, 90f)
         var lines: List<String>
         while (true) {
             tp.textSize = size
-            lines = wrapText(text, tp, coverW - padX)
+            lines = wrapText(text, tp, innerW)
             val neededH = lines.size * size * 1.12f
-            if (neededH <= coverH - padY || size <= 10f) break
+            val widest = lines.maxOfOrNull { tp.measureText(it) } ?: 0f
+            if ((neededH <= innerH && widest <= innerW) || size <= 10f) break
             size -= 1.5f
         }
-        while (size < block.lineHeight * 1.35f) {
+        while (size < block.lineHeight * 1.5f) {
             val trial = size + 2f
             tp.textSize = trial
-            val trialLines = wrapText(text, tp, coverW - padX)
-            if (trialLines.size * trial * 1.12f > coverH - padY) break
+            val trialLines = wrapText(text, tp, innerW)
+            val widest = trialLines.maxOfOrNull { tp.measureText(it) } ?: 0f
+            if (trialLines.size * trial * 1.12f > innerH || widest > innerW) break
             size = trial
             lines = trialLines
         }
         tp.textSize = size
-        val cx = block.box.centerX().toFloat()
-        val cy = block.box.centerY().toFloat()
-        val rect = RectF(cx - coverW / 2, cy - coverH / 2, cx + coverW / 2, cy + coverH / 2)
 
-        val bgColor = fireonSampleBackground(source, block.box)
         bg.color = bgColor
         val luminance = (0.299 * Color.red(bgColor) + 0.587 * Color.green(bgColor) +
             0.114 * Color.blue(bgColor)) / 255.0
         tp.color = if (luminance < 0.45) Color.WHITE else Color.BLACK
-        canvas.drawRoundRect(rect, 6f, 6f, bg)
+        if (oval) {
+            // Slightly larger than the detected bounds so no original letter
+            // peeks out at the edges of the ellipse.
+            val growX = balloon.width() * 0.04f
+            val growY = balloon.height() * 0.04f
+            canvas.drawOval(
+                RectF(balloon.left - growX, balloon.top - growY, balloon.right + growX, balloon.bottom + growY),
+                bg,
+            )
+        } else {
+            val radius = minOf(balloon.width(), balloon.height()) * 0.06f
+            canvas.drawRoundRect(balloon, radius, radius, bg)
+        }
 
         val lineH = size * 1.12f
         var y = cy - (lines.size - 1) * lineH / 2 + size * 0.35f
@@ -378,6 +396,114 @@ fun fireonDrawTranslations(source: Bitmap, blocks: List<FireonBlock>, translatio
         }
     }
     return out
+}
+
+private fun fireonIsBalloonPixel(color: Int, bgColor: Int): Boolean {
+    val lum = 0.299 * Color.red(color) + 0.587 * Color.green(color) + 0.114 * Color.blue(color)
+    val dr = Color.red(color) - Color.red(bgColor)
+    val dg = Color.green(color) - Color.green(bgColor)
+    val db = Color.blue(color) - Color.blue(bgColor)
+    val dist = kotlin.math.sqrt((dr * dr + dg * dg + db * db).toDouble())
+    return lum > 175 || dist < 70
+}
+
+private fun fireonLightFraction(
+    bitmap: Bitmap, bgColor: Int,
+    left: Int, top: Int, right: Int, bottom: Int,
+): Float {
+    var light = 0
+    var total = 0
+    var y = top.coerceAtLeast(0)
+    val yEnd = bottom.coerceAtMost(bitmap.height - 1)
+    val xStart = left.coerceAtLeast(0)
+    val xEnd = right.coerceAtMost(bitmap.width - 1)
+    while (y <= yEnd) {
+        var x = xStart
+        while (x <= xEnd) {
+            total++
+            if (fireonIsBalloonPixel(bitmap.getPixel(x, y), bgColor)) light++
+            x += 3
+        }
+        y += 3
+    }
+    return if (total == 0) 0f else light.toFloat() / total
+}
+
+/**
+ * Expand from the OCR text box while the strip just outside each side is
+ * mostly balloon-colored. The dark balloon outline stops the expansion.
+ * Shape comes from the corners of the detected bounds: light corners mean a
+ * square box, dark corners with light edge middles mean a round balloon.
+ * Returns the balloon bounds and whether it is oval.
+ */
+fun fireonDetectBalloon(source: Bitmap, box: Rect, bgColor: Int): Pair<RectF, Boolean> {
+    val padX = maxOf(6, (box.width() * 0.10f).toInt())
+    val padY = maxOf(5, (box.height() * 0.16f).toInt())
+    var left = box.left - padX
+    var right = box.right + padX
+    var top = box.top - padY
+    var bottom = box.bottom + padY
+    val maxLeft = box.left - (box.width() * 0.95f).toInt()
+    val maxRight = box.right + (box.width() * 0.95f).toInt()
+    val maxTop = box.top - (box.height() * 1.3f).toInt()
+    val maxBottom = box.bottom + (box.height() * 1.3f).toInt()
+    val step = 3
+    var growLeft = true
+    var growRight = true
+    var growTop = true
+    var growBottom = true
+    repeat(220) {
+        var moved = false
+        if (growLeft && left > maxLeft) {
+            if (fireonLightFraction(source, bgColor, left - step, top + 4, left - 1, bottom - 4) > 0.62f) {
+                left -= step; moved = true
+            } else growLeft = false
+        }
+        if (growRight && right < maxRight) {
+            if (fireonLightFraction(source, bgColor, right + 1, top + 4, right + step, bottom - 4) > 0.62f) {
+                right += step; moved = true
+            } else growRight = false
+        }
+        if (growTop && top > maxTop) {
+            if (fireonLightFraction(source, bgColor, left + 4, top - step, right - 4, top - 1) > 0.62f) {
+                top -= step; moved = true
+            } else growTop = false
+        }
+        if (growBottom && bottom < maxBottom) {
+            if (fireonLightFraction(source, bgColor, left + 4, bottom + 1, right - 4, bottom + step) > 0.62f) {
+                bottom += step; moved = true
+            } else growBottom = false
+        }
+        if (!moved) return@repeat
+    }
+    left = left.coerceAtLeast(0)
+    top = top.coerceAtLeast(0)
+    right = right.coerceAtMost(source.width - 1)
+    bottom = bottom.coerceAtMost(source.height - 1)
+    val w = (right - left).coerceAtLeast(1)
+    val h = (bottom - top).coerceAtLeast(1)
+    val cw = maxOf(6, (w * 0.14f).toInt())
+    val ch = maxOf(6, (h * 0.14f).toInt())
+    val corners = listOf(
+        fireonLightFraction(source, bgColor, left, top, left + cw, top + ch),
+        fireonLightFraction(source, bgColor, right - cw, top, right, top + ch),
+        fireonLightFraction(source, bgColor, left, bottom - ch, left + cw, bottom),
+        fireonLightFraction(source, bgColor, right - cw, bottom - ch, right, bottom),
+    ).average().toFloat()
+    val edges = listOf(
+        fireonLightFraction(source, bgColor, left + w / 2 - cw / 2, top, left + w / 2 + cw / 2, top + ch),
+        fireonLightFraction(source, bgColor, left + w / 2 - cw / 2, bottom - ch, left + w / 2 + cw / 2, bottom),
+        fireonLightFraction(source, bgColor, left, top + h / 2 - ch / 2, left + cw, top + h / 2 + ch / 2),
+        fireonLightFraction(source, bgColor, right - cw, top + h / 2 - ch / 2, right, top + h / 2 + ch / 2),
+    ).average().toFloat()
+    val oval = when {
+        corners > 0.72f -> false
+        corners < 0.45f && edges > 0.55f -> true
+        // Uncertain: narration boxes are wide and square, speech is round.
+        w > h * 2.6f && corners > 0.4f -> false
+        else -> true
+    }
+    return RectF(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat()) to oval
 }
 
 private fun wrapText(text: String, paint: Paint, maxWidth: Float): List<String> {
