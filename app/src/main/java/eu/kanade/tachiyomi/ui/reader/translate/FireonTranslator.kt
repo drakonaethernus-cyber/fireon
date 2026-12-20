@@ -161,17 +161,23 @@ fun fireonGroupBlocks(raw: List<FireonBlock>): List<FireonBlock> {
     }
 }
 
-fun fireonTranslateTexts(context: Context, texts: List<String>): List<String> {
-    val key = FireonTranslatorPrefs.apiKey(context)
-    require(key.isNotBlank()) { "Configure a chave de API em Configurações > AI translator" }
-    val base = FireonTranslatorPrefs.baseUrl(context).trimEnd('/')
-    val model = FireonTranslatorPrefs.model(context)
-    val numbered = texts.mapIndexed { i, t -> "${i + 1}. $t" }.joinToString("\n")
-    // Short prompt = faster response. Signs/SFX come back as [IGNORAR] and are
-    // left untouched on the page, like the reference translator.
-    val prompt = "Traduza cada fala numerada de HQ para português brasileiro natural e curto, " +
-        "para caber no balão, mantendo tom e nomes. Se for letreiro de loja, placa, logo ou " +
-        "efeito sonoro, responda só [IGNORAR]. Responda só as linhas numeradas, sem aspas.\n\n$numbered"
+class FireonApiException(val code: Int, val detail: String) :
+    IllegalStateException(fireonFriendlyError(code, detail))
+
+fun fireonFriendlyError(code: Int, detail: String): String {
+    val friendly = when (code) {
+        503 -> "O modelo de tradução está sobrecarregado agora. Tente de novo em alguns segundos."
+        429 -> "Limite de traduções atingido por enquanto. Espere um pouco e tente de novo."
+        401, 403 -> "A chave de API foi recusada. Confira a chave em Configurações > AI translator."
+        404 -> "O modelo configurado não foi encontrado. Confira o modelo em Configurações > AI translator."
+        in 500..599 -> "O serviço de tradução falhou agora. Tente de novo em alguns segundos."
+        else -> "Não consegui traduzir agora. Tente de novo."
+    }
+    val clean = detail.replace(Regex("\\s+"), " ").trim().take(160)
+    return friendly + "\n\nDetalhe técnico: HTTP $code" + if (clean.isNotEmpty()) " - $clean" else ""
+}
+
+private fun fireonChatCompletion(base: String, key: String, model: String, prompt: String): String {
     val body = JSONObject()
         .put("model", model)
         .put("temperature", 0)
@@ -188,9 +194,78 @@ fun fireonTranslateTexts(context: Context, texts: List<String>): List<String> {
     val code = conn.responseCode
     val resp = (if (code in 200..299) conn.inputStream else conn.errorStream)
         ?.bufferedReader(Charsets.UTF_8)?.readText() ?: ""
-    if (code !in 200..299) throw IllegalStateException("API retornou $code: ${resp.take(300)}")
-    val content = JSONObject(resp).getJSONArray("choices").getJSONObject(0)
+    if (code !in 200..299) {
+        // Extract just the human message from the error JSON, never dump raw JSON.
+        val msg = runCatching {
+            val root = JSONObject(resp.trim().removePrefix("[").removeSuffix("]"))
+            root.getJSONObject("error").optString("message")
+        }.getOrDefault("")
+        throw FireonApiException(code, msg.ifBlank { resp.take(160) })
+    }
+    return JSONObject(resp).getJSONArray("choices").getJSONObject(0)
         .getJSONObject("message").getString("content")
+}
+
+/** Retry 503/429 with short backoff. Returns content or throws last error. */
+private fun fireonChatWithRetry(base: String, key: String, model: String, prompt: String): String {
+    var last: FireonApiException? = null
+    for (attempt in 1..3) {
+        try {
+            return fireonChatCompletion(base, key, model, prompt)
+        } catch (e: FireonApiException) {
+            last = e
+            if (e.code != 503 && e.code != 429) throw e
+            if (attempt < 3) Thread.sleep(attempt * 1500L)
+        }
+    }
+    throw last ?: IllegalStateException("Não consegui traduzir agora. Tente de novo.")
+}
+
+/**
+ * Pick a lighter reserve model from the provider list, preferring flash-lite,
+ * then any other flash. Falls back to a lite variant guess. Never changes
+ * the saved configuration.
+ */
+private fun fireonReserveModel(base: String, key: String, configured: String): String? {
+    val ids = runCatching {
+        val conn = URL("$base/models").openConnection() as HttpURLConnection
+        conn.connectTimeout = 10000
+        conn.readTimeout = 15000
+        conn.setRequestProperty("Authorization", "Bearer $key")
+        if (conn.responseCode !in 200..299) return@runCatching emptyList<String>()
+        val data = JSONObject(conn.inputStream.bufferedReader(Charsets.UTF_8).readText())
+            .optJSONArray("data") ?: return@runCatching emptyList<String>()
+        (0 until data.length()).mapNotNull {
+            data.optJSONObject(it)?.optString("id")?.removePrefix("models/")?.takeIf { id -> id.isNotBlank() }
+        }
+    }.getOrDefault(emptyList())
+    val others = ids.filter { it != configured }
+    return others.firstOrNull { it.contains("flash-lite") }
+        ?: others.firstOrNull { it.contains("flash") }
+        ?: if (!configured.contains("lite")) "$configured-lite" else null
+}
+
+fun fireonTranslateTexts(context: Context, texts: List<String>): List<String> {
+    val key = FireonTranslatorPrefs.apiKey(context)
+    require(key.isNotBlank()) { "Configure a chave de API em Configurações > AI translator" }
+    val base = FireonTranslatorPrefs.baseUrl(context).trimEnd('/')
+    val model = FireonTranslatorPrefs.model(context)
+    val numbered = texts.mapIndexed { i, t -> "${i + 1}. $t" }.joinToString("\n")
+    val prompt = "Traduza cada fala numerada de HQ para português brasileiro natural e curto, " +
+        "para caber no balão, mantendo tom e nomes. Se for letreiro de loja, placa, logo ou " +
+        "efeito sonoro, responda só [IGNORAR]. Responda só as linhas numeradas, sem aspas.\n\n$numbered"
+    val content = try {
+        fireonChatWithRetry(base, key, model, prompt)
+    } catch (e: FireonApiException) {
+        if (e.code != 503 && e.code != 429) throw e
+        // Configured model overloaded: one shot on a lighter reserve model.
+        val reserve = fireonReserveModel(base, key, model) ?: throw e
+        try {
+            fireonChatWithRetry(base, key, reserve, prompt)
+        } catch (reserveError: FireonApiException) {
+            throw e
+        }
+    }
     val lines = content.lines().map { it.trim() }.filter { it.isNotEmpty() }
     val result = MutableList(texts.size) { texts[it] }
     for (line in lines) {

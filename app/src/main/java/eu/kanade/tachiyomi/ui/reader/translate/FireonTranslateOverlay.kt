@@ -67,12 +67,27 @@ fun FireonTranslateOverlay(
                     modifier = Modifier.padding(top = 16.dp),
                 )
             }
-            is FireonOverlayState.Error -> Text(
-                "Erro ao traduzir: ${state.message}",
-                color = Color.White,
-                textAlign = TextAlign.Center,
+            is FireonOverlayState.Error -> Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.padding(32.dp),
-            )
+            ) {
+                val parts = state.message.split("\n\nDetalhe técnico:", limit = 2)
+                Text(
+                    parts[0],
+                    color = Color.White,
+                    fontSize = 17.sp,
+                    textAlign = TextAlign.Center,
+                )
+                if (parts.size > 1) {
+                    Text(
+                        "Detalhe técnico:" + parts[1],
+                        color = Color.White.copy(alpha = 0.55f),
+                        fontSize = 11.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 14.dp),
+                    )
+                }
+            }
             is FireonOverlayState.Done -> {
                 var scale by remember { mutableStateOf(1f) }
                 var offsetX by remember { mutableStateOf(0f) }
