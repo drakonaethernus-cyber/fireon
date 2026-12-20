@@ -909,6 +909,20 @@ class ReaderActivity : BaseActivity() {
                         },
                         onClickChapterList = viewModel::openChapterListDialog,
                         onClickSettings = viewModel::openSettingsDialog,
+                        onClickTranslate = {
+                            toast("Traduzindo página...")
+                            viewModel.prepareCurrentPageTranslate(
+                                onReady = { path ->
+                                    startActivity(
+                                        android.content.Intent(
+                                            this@ReaderActivity,
+                                            eu.kanade.tachiyomi.ui.reader.translate.FireonTranslateActivity::class.java,
+                                        ).putExtra("page_path", path),
+                                    )
+                                },
+                                onError = { message -> toast(message) },
+                            )
+                        },
 
                         // Auto-scroll options
                         autoScrollEnabled = state.autoScrollEnabled,
@@ -1006,14 +1020,18 @@ class ReaderActivity : BaseActivity() {
                                 onShare = viewModel::shareImage,
                                 onSave = viewModel::saveImage,
                                 onTranslate = {
-                                    viewModel.prepareTranslatePage { path ->
-                                        startActivity(
-                                            android.content.Intent(
-                                                this@ReaderActivity,
-                                                eu.kanade.tachiyomi.ui.reader.translate.FireonTranslateActivity::class.java,
-                                            ).putExtra("page_path", path),
-                                        )
-                                    }
+                                    toast("Traduzindo página...")
+                                    viewModel.prepareTranslatePage(
+                                        onReady = { path ->
+                                            startActivity(
+                                                android.content.Intent(
+                                                    this@ReaderActivity,
+                                                    eu.kanade.tachiyomi.ui.reader.translate.FireonTranslateActivity::class.java,
+                                                ).putExtra("page_path", path),
+                                            )
+                                        },
+                                        onError = { message -> toast(message) },
+                                    )
                                 },
                                 buttonColorValue = pageActionButtonColor,
                                 labelColorValue = pageActionLabelColor,

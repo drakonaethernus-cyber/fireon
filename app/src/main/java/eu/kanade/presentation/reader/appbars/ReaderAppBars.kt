@@ -121,6 +121,7 @@ fun ReaderAppBars(
     onClickCropBorder: () -> Unit,
     onClickChapterList: () -> Unit,
     onClickSettings: () -> Unit,
+    onClickTranslate: () -> Unit = {},
 
     bottomBarPosition: ReaderPreferences.BottomBarPosition = ReaderPreferences.BottomBarPosition.BOTTOM,
 
@@ -392,6 +393,7 @@ fun ReaderAppBars(
                         onClickCropBorder = onClickCropBorder,
                         onClickChapterList = onClickChapterList,
                         onClickSettings = onClickSettings,
+                        onClickTranslate = onClickTranslate,
                         visibleButtons = visibleButtons,
                         buttonsOrder = buttonsOrder,
                     )

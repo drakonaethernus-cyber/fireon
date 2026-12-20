@@ -38,6 +38,7 @@ class FireonTranslateActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val path = intent.getStringExtra("page_path") ?: ""
+        if (path.isBlank()) android.widget.Toast.makeText(this, "Tradutor: página não recebida", android.widget.Toast.LENGTH_LONG).show()
         setContent {
             MaterialTheme {
                 var status by remember { mutableStateOf("Lendo os balões da página...") }
@@ -81,7 +82,7 @@ class FireonTranslateActivity : ComponentActivity() {
                         bitmap = result
                         status = ""
                     } catch (e: Throwable) {
-                        error = e.message ?: e.toString()
+                        error = "Erro ao traduzir: " + (e.message ?: e.toString())
                         status = ""
                     }
                 }

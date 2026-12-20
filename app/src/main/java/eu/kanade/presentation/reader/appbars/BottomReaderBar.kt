@@ -9,6 +9,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
@@ -49,13 +50,14 @@ fun BottomReaderBar(
     onClickCropBorder: () -> Unit,
     onClickChapterList: () -> Unit,
     onClickSettings: () -> Unit,
+    onClickTranslate: () -> Unit = {},
     visibleButtons: BottomBarButtonFlags = BottomBarButtonFlags(),
     buttonsOrder: List<String> = emptyList(),
 ) {
     val appHaptics = LocalAppHaptics.current
 
     val defaultOrder = remember {
-        listOf("reading_mode", "orientation", "crop_borders", "chapter_list", "settings")
+        listOf("reading_mode", "orientation", "crop_borders", "chapter_list", "translate", "settings")
     }
     val order = remember(buttonsOrder) {
         val list = buttonsOrder.filter { it in defaultOrder }.toMutableList()
@@ -130,6 +132,17 @@ fun BottomReaderBar(
                                     contentDescription = stringResource(MR.strings.chapters),
                                 )
                             }
+                        }
+                    }
+                    "translate" -> {
+                        IconButton(onClick = {
+                            appHaptics.tap()
+                            onClickTranslate()
+                        }) {
+                            Icon(
+                                imageVector = Icons.Outlined.Translate,
+                                contentDescription = "Traduzir página",
+                            )
                         }
                     }
                     "settings" -> {

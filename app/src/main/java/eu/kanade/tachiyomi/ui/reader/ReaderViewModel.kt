@@ -2010,19 +2010,54 @@ class ReaderViewModel @JvmOverloads constructor(
      * get a path to the file and it has to be decompressed somewhere first. Only the last shared
      * image will be kept so it won't be taking lots of internal disk space.
      */
-    fun prepareTranslatePage(onReady: (String) -> Unit) {
+    fun prepareTranslatePage(onReady: (String) -> Unit, onError: (String) -> Unit = {}) {
         val page = (state.value.dialog as? Dialog.PageActions)?.page
-        if (page?.status != Page.State.READY) return
-        val stream = page.stream ?: return
+        if (page == null) {
+            onError("Tradutor: nenhuma página selecionada. Abra a página e tente de novo.")
+            return
+        }
+        prepareTranslatePage(page, onReady, onError)
+    }
+
+    fun prepareCurrentPageTranslate(onReady: (String) -> Unit, onError: (String) -> Unit = {}) {
+        val pages = state.value.currentChapter?.pages
+        val index = state.value.currentPage - 1
+        val page = pages?.getOrNull(index)
+        if (page == null) {
+            onError(
+                "Tradutor: não achei a página atual (página ${state.value.currentPage}, " +
+                    "${pages?.size ?: 0} páginas no capítulo).",
+            )
+            return
+        }
+        prepareTranslatePage(page, onReady, onError)
+    }
+
+    private fun prepareTranslatePage(
+        page: ReaderPage,
+        onReady: (String) -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        if (page.status != Page.State.READY) {
+            onError("Tradutor: a página ainda não terminou de carregar (${page.status}). Espere e tente de novo.")
+            return
+        }
+        val stream = page.stream
+        if (stream == null) {
+            onError("Tradutor: a imagem desta página não está disponível no aparelho.")
+            return
+        }
         val context = Injekt.get<Application>()
         viewModelScope.launchNonCancellable {
             try {
                 val dir = java.io.File(context.cacheDir, "fireon_translate").apply { mkdirs() }
                 val file = java.io.File(dir, "page_${System.currentTimeMillis()}.img")
                 stream().use { input -> file.outputStream().use { input.copyTo(it) } }
+                if (file.length() == 0L) throw IllegalStateException("arquivo da página ficou vazio")
                 withUIContext { onReady(file.absolutePath) }
             } catch (e: Throwable) {
                 logcat(LogPriority.ERROR, e)
+                withUIContext { onError("Tradutor: falha ao preparar a página: ${e.message ?: e}") }
             }
         }
     }

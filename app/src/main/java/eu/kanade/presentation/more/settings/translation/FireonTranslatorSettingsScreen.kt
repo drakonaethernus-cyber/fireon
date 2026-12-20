@@ -25,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import android.widget.Toast
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import eu.kanade.presentation.util.Screen
@@ -67,7 +68,8 @@ class FireonTranslatorSettingsScreen : Screen() {
                     Text("Como usar", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Abra uma página no leitor, toque e segure nela e escolha Traduzir página. " +
+                        "Abra uma página no leitor e toque no ícone de tradução na barra inferior " +
+                            "(ou toque e segure na página e escolha Traduzir página). " +
                             "A página traduzida fica em cache e dá para alternar entre original e traduzida.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -77,7 +79,7 @@ class FireonTranslatorSettingsScreen : Screen() {
             Spacer(Modifier.height(20.dp))
             OutlinedTextField(
                 value = apiKey,
-                onValueChange = { apiKey = it; saved = false },
+                onValueChange = { apiKey = it; saved = false; FireonTranslatorPrefs.save(context, it, baseUrl, model) },
                 label = { Text("Chave de API") },
                 supportingText = { Text("Fica salva só neste aparelho") },
                 visualTransformation = PasswordVisualTransformation(),
@@ -88,7 +90,7 @@ class FireonTranslatorSettingsScreen : Screen() {
             Spacer(Modifier.height(12.dp))
             OutlinedTextField(
                 value = model,
-                onValueChange = { model = it; saved = false },
+                onValueChange = { model = it; saved = false; FireonTranslatorPrefs.save(context, apiKey, baseUrl, it) },
                 label = { Text("Modelo de IA") },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
@@ -97,7 +99,7 @@ class FireonTranslatorSettingsScreen : Screen() {
             Spacer(Modifier.height(12.dp))
             OutlinedTextField(
                 value = baseUrl,
-                onValueChange = { baseUrl = it; saved = false },
+                onValueChange = { baseUrl = it; saved = false; FireonTranslatorPrefs.save(context, apiKey, it, model) },
                 label = { Text("Endereço base da API") },
                 supportingText = { Text("Compatível com OpenAI. Idioma de destino: português") },
                 singleLine = true,
@@ -109,6 +111,11 @@ class FireonTranslatorSettingsScreen : Screen() {
                 onClick = {
                     FireonTranslatorPrefs.save(context, apiKey, baseUrl, model)
                     saved = true
+                    Toast.makeText(
+                        context,
+                        if (apiKey.isBlank()) "Chave vazia: cole a chave antes de traduzir" else "Chave salva",
+                        Toast.LENGTH_LONG,
+                    ).show()
                 },
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth().height(52.dp),
