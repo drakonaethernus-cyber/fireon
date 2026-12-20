@@ -97,7 +97,21 @@ fun FireonTranslateOverlay(
                     offsetX += pan.x
                     offsetY += pan.y
                 }
-                val shown = if (state.showOriginal) state.original else state.translated
+                val shownRaw = if (state.showOriginal) state.original else state.translated
+                val shown = remember(shownRaw) {
+                    val maxDim = 2048
+                    val ratio = minOf(1f, maxDim.toFloat() / maxOf(shownRaw.width, shownRaw.height))
+                    if (ratio < 1f) {
+                        android.graphics.Bitmap.createScaledBitmap(
+                            shownRaw,
+                            (shownRaw.width * ratio).toInt().coerceAtLeast(1),
+                            (shownRaw.height * ratio).toInt().coerceAtLeast(1),
+                            true,
+                        )
+                    } else {
+                        shownRaw
+                    }
+                }
                 Image(
                     bitmap = shown.asImageBitmap(),
                     contentDescription = "Página traduzida",
@@ -110,7 +124,16 @@ fun FireonTranslateOverlay(
                         )
                         .transformable(transformState)
                         .pointerInput(Unit) {
-                            detectTapGestures(onTap = { onToggle() })
+                            detectTapGestures(
+                            onTap = { onToggle() },
+                            onDoubleTap = {
+                                if (scale > 1.05f) {
+                                    scale = 1f; offsetX = 0f; offsetY = 0f
+                                } else {
+                                    scale = 2.5f
+                                }
+                            },
+                        )
                         },
                 )
                 Text(

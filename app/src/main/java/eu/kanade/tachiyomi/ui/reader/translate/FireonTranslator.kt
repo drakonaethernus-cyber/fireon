@@ -13,6 +13,9 @@ import android.util.LruCache
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import com.google.mlkit.nl.translate.TranslateLanguage
+import com.google.mlkit.nl.translate.Translation
+import com.google.mlkit.nl.translate.TranslatorOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -32,6 +35,10 @@ object FireonTranslatorPrefs {
     fun apiKey(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("api_key", "") ?: ""
     fun baseUrl(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("base_url", DEFAULT_BASE) ?: DEFAULT_BASE
     fun model(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("model", DEFAULT_MODEL) ?: DEFAULT_MODEL
+    fun offline(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("offline", false)
+    fun saveOffline(c: Context, offline: Boolean) {
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("offline", offline).apply()
+    }
     fun save(c: Context, key: String, base: String, model: String) {
         c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString("api_key", key.trim()).putString("base_url", base.trim())
@@ -60,7 +67,7 @@ suspend fun fireonTranslatePage(
     path: String,
     onStage: (String) -> Unit = {},
 ): Pair<Bitmap, Bitmap> = withContext(Dispatchers.IO) {
-    val cache = fireonCacheFile(context, path)
+    val cache = fireonCacheFile(context, path + if (FireonTranslatorPrefs.offline(context)) "#offline" else "#online")
     val key = cache.absolutePath
     val src = BitmapFactory.decodeFile(path)
         ?: throw IllegalStateException("Não consegui abrir a imagem da página")
@@ -75,7 +82,12 @@ suspend fun fireonTranslatePage(
     val blocks = fireonOcr(src)
     if (blocks.isEmpty()) throw IllegalStateException("Nenhum texto encontrado nesta página")
     onStage("Traduzindo ${blocks.size} balões...")
-    val translations = fireonTranslateTexts(context, blocks.map { it.text })
+    val translations = if (FireonTranslatorPrefs.offline(context)) {
+        onStage("Traduzindo no aparelho...")
+        fireonTranslateOffline(blocks.map { it.text })
+    } else {
+        fireonTranslateTexts(context, blocks.map { it.text })
+    }
     onStage("Desenhando nos balões...")
     val drawn = fireonDrawTranslations(src, blocks, translations)
     runCatching {
@@ -245,6 +257,42 @@ private fun fireonReserveModel(base: String, key: String, configured: String): S
         ?: if (!configured.contains("lite")) "$configured-lite" else null
 }
 
+
+suspend fun fireonTranslateOffline(texts: List<String>): List<String> =
+    suspendCancellableCoroutine { cont ->
+        val options = TranslatorOptions.Builder()
+            .setSourceLanguage(TranslateLanguage.ENGLISH)
+            .setTargetLanguage(TranslateLanguage.PORTUGUESE)
+            .build()
+        val translator = Translation.getClient(options)
+        translator.downloadModelIfNeeded()
+            .addOnSuccessListener {
+                val results = MutableList(texts.size) { texts[it] }
+                var remaining = texts.size
+                if (remaining == 0 && cont.isActive) cont.resume(results)
+                texts.forEachIndexed { i, text ->
+                    translator.translate(text)
+                        .addOnSuccessListener { translated ->
+                            results[i] = translated
+                            if (--remaining == 0 && cont.isActive) cont.resume(results)
+                        }
+                        .addOnFailureListener {
+                            if (--remaining == 0 && cont.isActive) cont.resume(results)
+                        }
+                }
+            }
+            .addOnFailureListener { e ->
+                if (cont.isActive) {
+                    cont.resumeWithException(
+                        IllegalStateException(
+                            "Não consegui baixar o modelo offline. Conecte na internet uma vez " +
+                                "para baixar e depois funciona sem internet.\n\nDetalhe técnico: ${e.message}",
+                        ),
+                    )
+                }
+            }
+    }
+
 fun fireonTranslateTexts(context: Context, texts: List<String>): List<String> {
     val key = FireonTranslatorPrefs.apiKey(context)
     require(key.isNotBlank()) { "Configure a chave de API em Configurações > AI translator" }
@@ -289,28 +337,31 @@ fun fireonDrawTranslations(source: Bitmap, blocks: List<FireonBlock>, translatio
         if (text.isBlank() || text.equals("[IGNORAR]", ignoreCase = true)) return@forEachIndexed
         if (text.equals(block.text, ignoreCase = true)) return@forEachIndexed
 
-        // Tight box: the original text bounds plus a tiny margin. Never wider
-        // than the original text area; long translations get a smaller font
-        // instead of a bigger box.
-        val padX = maxOf(3f, block.box.width() * 0.03f)
-        val padY = maxOf(2f, block.lineHeight * 0.12f)
-        val maxWidth = block.box.width() + padX * 2
-        var size = (block.lineHeight * 0.82f).coerceIn(11f, 72f)
+        val padX = maxOf(5f, block.box.width() * 0.09f)
+        val padY = maxOf(4f, block.box.height() * 0.14f)
+        val coverW = block.box.width() + padX * 2
+        val coverH = block.box.height() + padY * 2
+        var size = (block.lineHeight * 0.95f).coerceIn(12f, 80f)
         var lines: List<String>
         while (true) {
             tp.textSize = size
-            lines = wrapText(text, tp, maxWidth - padX * 2)
+            lines = wrapText(text, tp, coverW - padX)
             val neededH = lines.size * size * 1.12f
-            if (neededH <= block.box.height() + padY * 2 || size <= 10f) break
+            if (neededH <= coverH - padY || size <= 10f) break
             size -= 1.5f
         }
-        // Box sized to the translated text, centered on the original text.
-        val textW = lines.maxOf { tp.measureText(it) }
-        val boxW = minOf(maxWidth, textW + padX * 2)
-        val boxH = lines.size * size * 1.12f + padY * 2
+        while (size < block.lineHeight * 1.35f) {
+            val trial = size + 2f
+            tp.textSize = trial
+            val trialLines = wrapText(text, tp, coverW - padX)
+            if (trialLines.size * trial * 1.12f > coverH - padY) break
+            size = trial
+            lines = trialLines
+        }
+        tp.textSize = size
         val cx = block.box.centerX().toFloat()
         val cy = block.box.centerY().toFloat()
-        val rect = RectF(cx - boxW / 2, cy - boxH / 2, cx + boxW / 2, cy + boxH / 2)
+        val rect = RectF(cx - coverW / 2, cy - coverH / 2, cx + coverW / 2, cy + coverH / 2)
 
         val bgColor = fireonSampleBackground(source, block.box)
         bg.color = bgColor

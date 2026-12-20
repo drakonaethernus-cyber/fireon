@@ -17,6 +17,10 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.Alignment
+import androidx.compose.foundation.clickable
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -39,6 +43,7 @@ class FireonTranslatorSettingsScreen : Screen() {
         var baseUrl by remember { mutableStateOf(FireonTranslatorPrefs.baseUrl(context)) }
         var model by remember { mutableStateOf(FireonTranslatorPrefs.model(context)) }
         var saved by remember { mutableStateOf(false) }
+        var offline by remember { mutableStateOf(FireonTranslatorPrefs.offline(context)) }
         Column(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         ) {
@@ -77,6 +82,45 @@ class FireonTranslatorSettingsScreen : Screen() {
                 }
             }
             Spacer(Modifier.height(20.dp))
+            Text("Motor de tradução", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(6.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().clickable {
+                    offline = false; FireonTranslatorPrefs.saveOffline(context, false)
+                },
+            ) {
+                RadioButton(selected = !offline, onClick = {
+                    offline = false; FireonTranslatorPrefs.saveOffline(context, false)
+                })
+                Column {
+                    Text("Online com IA", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "Tradução mais natural, precisa de internet e da chave abaixo",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().clickable {
+                    offline = true; FireonTranslatorPrefs.saveOffline(context, true)
+                },
+            ) {
+                RadioButton(selected = offline, onClick = {
+                    offline = true; FireonTranslatorPrefs.saveOffline(context, true)
+                })
+                Column {
+                    Text("Offline no aparelho", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "Baixa o modelo uma vez e depois traduz sem internet, direto no celular",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Spacer(Modifier.height(16.dp))
             OutlinedTextField(
                 value = apiKey,
                 onValueChange = { apiKey = it; saved = false; FireonTranslatorPrefs.save(context, it, baseUrl, model) },
