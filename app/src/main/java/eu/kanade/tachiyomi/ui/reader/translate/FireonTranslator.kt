@@ -553,3 +553,5 @@ fun fireonSampleBackground(bitmap: Bitmap, box: Rect): Int {
     val b = pool.map { Color.blue(it) }.sorted()[pool.size / 2]
     return Color.rgb(r, g, b)
 }
+
+// Balloon shape detection: oval for round balloons, rectangle for square boxes.
