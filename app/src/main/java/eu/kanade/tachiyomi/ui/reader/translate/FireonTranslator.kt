@@ -40,11 +40,12 @@ suspend fun fireonOcr(bitmap: Bitmap): List<FireonBlock> = suspendCancellableCor
     val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     recognizer.process(InputImage.fromBitmap(bitmap, 0))
         .addOnSuccessListener { result ->
-            val blocks = result.textBlocks.mapNotNull { b ->
+            val raw = result.textBlocks.mapNotNull { b ->
                 val box = b.boundingBox ?: return@mapNotNull null
                 val text = b.text.replace("\n", " ").trim()
                 if (text.length < 2) null else FireonBlock(text, box)
             }
+            val blocks = fireonGroupBlocks(raw)
             if (cont.isActive) cont.resume(blocks)
         }
         .addOnFailureListener { e -> if (cont.isActive) cont.resumeWithException(e) }
@@ -56,9 +57,13 @@ fun fireonTranslateTexts(context: Context, texts: List<String>): List<String> {
     val base = FireonTranslatorPrefs.baseUrl(context).trimEnd('/')
     val model = FireonTranslatorPrefs.model(context)
     val numbered = texts.mapIndexed { i, t -> "${i + 1}. $t" }.joinToString("\n")
-    val prompt = "Traduza cada fala numerada de quadrinhos para português brasileiro natural, " +
-        "curto o bastante para caber no balão. Responda SOMENTE com as falas traduzidas, " +
-        "uma por linha, mantendo a numeração, sem explicações.\n\n$numbered"
+    val prompt = "Você é tradutor profissional de mangá e HQ. Traduza cada fala numerada para " +
+        "português brasileiro natural e coloquial, como seria publicado no Brasil. Adapte o tamanho " +
+        "para caber no balão original: prefira frases curtas e diretas sem perder o sentido. Mantenha " +
+        "o tom de cada fala (grito continua grito, sussurro continua sussurro, piada continua piada), " +
+        "mantenha nomes próprios e termos consagrados, e preserve pontuação expressiva como ! ? ... " +
+        "Responda SOMENTE com as falas traduzidas, uma por linha, mantendo a numeração, sem explicações " +
+        "e sem aspas.\n\n$numbered"
     val body = JSONObject()
         .put("model", model)
         .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", prompt)))
@@ -90,7 +95,7 @@ fun fireonTranslateTexts(context: Context, texts: List<String>): List<String> {
 fun fireonDrawTranslations(source: Bitmap, blocks: List<FireonBlock>, translations: List<String>): Bitmap {
     val out = source.copy(Bitmap.Config.ARGB_8888, true)
     val canvas = Canvas(out)
-    val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+    val bg = Paint(Paint.ANTI_ALIAS_FLAG)
     val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.BLACK
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
@@ -103,6 +108,11 @@ fun fireonDrawTranslations(source: Bitmap, blocks: List<FireonBlock>, translatio
             block.box.left - pad, block.box.top - pad,
             block.box.right + pad, block.box.bottom + pad,
         )
+        val bgColor = fireonSampleBackground(source, block.box)
+        bg.color = bgColor
+        val luminance = (0.299 * Color.red(bgColor) + 0.587 * Color.green(bgColor) +
+            0.114 * Color.blue(bgColor)) / 255.0
+        tp.color = if (luminance < 0.45) Color.WHITE else Color.BLACK
         canvas.drawRoundRect(rect, pad * 1.5f, pad * 1.5f, bg)
         var size = (block.box.height() / 2.2f).coerceIn(14f, 64f)
         var lines: List<String>
@@ -143,4 +153,57 @@ fun fireonCacheFile(context: Context, sourcePath: String): File {
     val dir = File(context.cacheDir, "fireon_translated").apply { mkdirs() }
     val hash = sourcePath.hashCode().toString(16) + "_" + File(sourcePath).length()
     return File(dir, "translated_$hash.png")
+}
+
+
+fun fireonGroupBlocks(raw: List<FireonBlock>): List<FireonBlock> {
+    if (raw.size < 2) return raw
+    val sorted = raw.sortedWith(compareBy({ it.box.top }, { it.box.left }))
+    val groups = mutableListOf<MutableList<FireonBlock>>()
+    for (block in sorted) {
+        val target = groups.firstOrNull { group ->
+            val union = group.fold(Rect(group[0].box)) { acc, b -> acc.union(b.box); acc }
+            val gapY = maxOf(block.box.top - union.bottom, union.top - block.box.bottom)
+            val overlapX = minOf(block.box.right, union.right) - maxOf(block.box.left, union.left)
+            val lineH = maxOf(block.box.height(), union.height() / group.size)
+            gapY in -lineH..(lineH * 1.2).toInt() && overlapX > -lineH
+        }
+        if (target != null) target.add(block) else groups.add(mutableListOf(block))
+    }
+    return groups.map { group ->
+        val union = group.fold(Rect(group[0].box)) { acc, b -> acc.union(b.box); acc }
+        FireonBlock(group.joinToString(" ") { it.text }, union)
+    }
+}
+
+fun fireonSampleBackground(bitmap: Bitmap, box: Rect): Int {
+    val samples = mutableListOf<Int>()
+    val step = maxOf(4, box.width() / 12)
+    var x = box.left
+    while (x <= box.right) {
+        for (y in intArrayOf(box.top - 6, box.bottom + 6)) {
+            if (x in 0 until bitmap.width && y in 0 until bitmap.height) {
+                samples.add(bitmap.getPixel(x, y))
+            }
+        }
+        x += step
+    }
+    var y = box.top
+    while (y <= box.bottom) {
+        for (xx in intArrayOf(box.left - 6, box.right + 6)) {
+            if (xx in 0 until bitmap.width && y in 0 until bitmap.height) {
+                samples.add(bitmap.getPixel(xx, y))
+            }
+        }
+        y += step
+    }
+    if (samples.isEmpty()) return Color.WHITE
+    val bright = samples.filter {
+        (0.299 * Color.red(it) + 0.587 * Color.green(it) + 0.114 * Color.blue(it)) > 200
+    }
+    val pool = if (bright.size >= samples.size / 3) bright else samples
+    val r = pool.map { Color.red(it) }.sorted()[pool.size / 2]
+    val g = pool.map { Color.green(it) }.sorted()[pool.size / 2]
+    val b = pool.map { Color.blue(it) }.sorted()[pool.size / 2]
+    return Color.rgb(r, g, b)
 }

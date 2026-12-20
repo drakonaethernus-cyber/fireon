@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
@@ -42,6 +41,7 @@ class FireonTranslateActivity : ComponentActivity() {
         setContent {
             MaterialTheme {
                 var status by remember { mutableStateOf("Lendo os balões da página...") }
+                var progress by remember { mutableStateOf(0.15f) }
                 var bitmap by remember { mutableStateOf<Bitmap?>(null) }
                 var error by remember { mutableStateOf<String?>(null) }
                 var showOriginal by remember { mutableStateOf(false) }
@@ -60,12 +60,17 @@ class FireonTranslateActivity : ComponentActivity() {
                                 val blocks = fireonOcr(src)
                                 if (blocks.isEmpty()) throw IllegalStateException("Nenhum texto encontrado nesta página")
                                 withContext(Dispatchers.Main) {
-                                    status = "Traduzindo ${blocks.size} balões..."
+                                    status = "Traduzindo ${blocks.size} balões com IA..."
+                                    progress = 0.55f
                                 }
                                 val translations = fireonTranslateTexts(
                                     this@FireonTranslateActivity,
                                     blocks.map { it.text },
                                 )
+                                withContext(Dispatchers.Main) {
+                                    status = "Desenhando o português nos balões..."
+                                    progress = 0.85f
+                                }
                                 val drawn = fireonDrawTranslations(src, blocks, translations)
                                 FileOutputStream(cache).use {
                                     drawn.compress(Bitmap.CompressFormat.PNG, 100, it)
@@ -107,7 +112,11 @@ class FireonTranslateActivity : ComponentActivity() {
                             )
                         } else if (error == null) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                CircularProgressIndicator(color = Color.White)
+                                androidx.compose.material3.LinearProgressIndicator(
+                                    progress = { progress },
+                                    color = Color(0xFFFF6A00),
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 48.dp),
+                                )
                                 Text(status, color = Color.White, modifier = Modifier.padding(16.dp))
                             }
                         } else {
