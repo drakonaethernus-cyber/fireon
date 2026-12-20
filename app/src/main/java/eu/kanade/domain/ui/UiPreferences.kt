@@ -42,7 +42,7 @@ class UiPreferences(
 
     fun startScreen() = preferenceStore.getEnum("start_screen", StartScreen.HOME)
 
-    fun showAnimeSection() = preferenceStore.getBoolean("aurora_show_anime_section", true)
+    fun showAnimeSection() = preferenceStore.getBoolean("fireon_show_anime_section", false)
     fun showMangaSection() = preferenceStore.getBoolean("aurora_show_manga_section", true)
     fun showNovelSection() = preferenceStore.getBoolean("aurora_show_novel_section", true)
     fun showReelsVideoFeed() = preferenceStore.getBoolean("pref_show_reels_video_feed", true)
