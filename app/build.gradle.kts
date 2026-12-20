@@ -1,3 +1,4 @@
+import java.util.Base64
 import mihon.buildlogic.Config
 import mihon.buildlogic.GenerateShortcutsTask
 import mihon.buildlogic.generatedBuildDir
@@ -27,7 +28,7 @@ android {
                 val decoded = layout.buildDirectory.file("fireon-debug.keystore").get().asFile
                 decoded.parentFile.mkdirs()
                 decoded.writeBytes(
-                    java.util.Base64.getMimeDecoder().decode(encoded.readText()),
+                    Base64.getMimeDecoder().decode(encoded.readText()),
                 )
                 storeFile = decoded
                 storePassword = "android"
