@@ -587,6 +587,70 @@ private fun fireonHasTail(
     return false
 }
 
+
+/**
+ * Principal shape signal, per Julian's observation: every balloon has black
+ * letters and a black border. Cast rays from the text center outward, past
+ * the text box so letters are skipped, and find the dark border on each ray.
+ * The hit points trace the border path: on a round balloon they lie on an
+ * ellipse, on a square box they lie on straight edges with corners. Compare
+ * residuals against both models; this is immune to light backgrounds behind
+ * the balloon, which is what fooled color sampling.
+ * Returns oval residual, square residual and hit count.
+ */
+private fun fireonBorderResiduals(
+    bitmap: Bitmap, left: Int, top: Int, right: Int, bottom: Int, textBox: Rect,
+): Triple<Float, Float, Int> {
+    val cx = (left + right) / 2f
+    val cy = (top + bottom) / 2f
+    val halfW = ((right - left) / 2f).coerceAtLeast(8f)
+    val halfH = ((bottom - top) / 2f).coerceAtLeast(8f)
+    val maxR = kotlin.math.sqrt(halfW * halfW + halfH * halfH) * 1.35f
+    var ovalErr = 0f
+    var squareErr = 0f
+    var hits = 0
+    val rays = 48
+    for (i in 0 until rays) {
+        val angle = 2.0 * Math.PI * i / rays
+        val dx = kotlin.math.cos(angle).toFloat()
+        val dy = kotlin.math.sin(angle).toFloat()
+        // Start just outside the text box along this ray, skipping letters.
+        val startR = minOf(
+            if (kotlin.math.abs(dx) > 0.01f) (textBox.width() / 2f + 3f) / kotlin.math.abs(dx) else Float.MAX_VALUE,
+            if (kotlin.math.abs(dy) > 0.01f) (textBox.height() / 2f + 3f) / kotlin.math.abs(dy) else Float.MAX_VALUE,
+        )
+        var darkRun = 0
+        var hitR = -1f
+        var r = startR
+        while (r <= maxR) {
+            val x = (cx + dx * r).toInt()
+            val y = (cy + dy * r).toInt()
+            if (x !in 0 until bitmap.width || y !in 0 until bitmap.height) break
+            val c = bitmap.getPixel(x, y)
+            val lum = 0.299 * Color.red(c) + 0.587 * Color.green(c) + 0.114 * Color.blue(c)
+            if (lum < 95) {
+                darkRun++
+                if (darkRun >= 2) { hitR = r - 1.5f; break }
+            } else {
+                darkRun = 0
+            }
+            r += 1.5f
+        }
+        if (hitR < 0f) continue
+        val u = dx * hitR / halfW
+        val v = dy * hitR / halfH
+        val ellipseDist = kotlin.math.sqrt(u * u + v * v)
+        val squareDist = maxOf(kotlin.math.abs(u), kotlin.math.abs(v))
+        // Discard rays escaping through the tail opening or into artwork.
+        if (ellipseDist > 1.45f && squareDist > 1.45f) continue
+        ovalErr += kotlin.math.abs(ellipseDist - 1f)
+        squareErr += kotlin.math.abs(squareDist - 1f)
+        hits++
+    }
+    if (hits == 0) return Triple(1f, 1f, 0)
+    return Triple(ovalErr / hits, squareErr / hits, hits)
+}
+
 /**
  * Shape decision by scoring many contour samples instead of four corners:
  * corner fill, scan-row/column widths near the edges versus the middle,
@@ -641,6 +705,18 @@ fun fireonIsOvalBalloon(
 
     var ovalScore = 0
     var squareScore = 0
+    // Black border path is the principal signal.
+    val (ovalRes, squareRes, borderHits) =
+        fireonBorderResiduals(source, left, top, right, bottom, textBox)
+    if (borderHits >= 12) {
+        val diff = squareRes - ovalRes
+        when {
+            diff > 0.06f -> ovalScore += 5
+            diff > 0.03f -> ovalScore += 3
+            diff < -0.06f -> squareScore += 5
+            diff < -0.03f -> squareScore += 3
+        }
+    }
     if (corners < 0.5f) ovalScore += 3 else if (corners > 0.85f) squareScore += 2
     if (edgeRows < midRows - 0.18f) ovalScore += 3
     else if (edgeRows > 0.92f) squareScore += 2
