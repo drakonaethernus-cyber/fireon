@@ -67,7 +67,7 @@ suspend fun fireonTranslatePage(
     path: String,
     onStage: (String) -> Unit = {},
 ): Pair<Bitmap, Bitmap> = withContext(Dispatchers.IO) {
-    val cache = fireonCacheFile(context, path + if (FireonTranslatorPrefs.offline(context)) "#offline" else "#online")
+    val cache = fireonCacheFile(context, path + if (FireonTranslatorPrefs.offline(context)) "#offline" else "#online" + "#shape2")
     val key = cache.absolutePath
     val src = BitmapFactory.decodeFile(path)
         ?: throw IllegalStateException("Não consegui abrir a imagem da página")
@@ -482,28 +482,175 @@ fun fireonDetectBalloon(source: Bitmap, box: Rect, bgColor: Int): Pair<RectF, Bo
     bottom = bottom.coerceAtMost(source.height - 1)
     val w = (right - left).coerceAtLeast(1)
     val h = (bottom - top).coerceAtLeast(1)
+    val oval = fireonIsOvalBalloon(source, bgColor, left, top, right, bottom, box)
+    return RectF(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat()) to oval
+}
+
+
+/** Fraction of balloon-colored pixels in a small patch, plus dark-outline presence. */
+private fun fireonDarkFraction(
+    bitmap: Bitmap, left: Int, top: Int, right: Int, bottom: Int,
+): Float {
+    var dark = 0
+    var total = 0
+    var y = top.coerceAtLeast(0)
+    val yEnd = bottom.coerceAtMost(bitmap.height - 1)
+    val xStart = left.coerceAtLeast(0)
+    val xEnd = right.coerceAtMost(bitmap.width - 1)
+    while (y <= yEnd) {
+        var x = xStart
+        while (x <= xEnd) {
+            val c = bitmap.getPixel(x, y)
+            val lum = 0.299 * Color.red(c) + 0.587 * Color.green(c) + 0.114 * Color.blue(c)
+            total++
+            if (lum < 95) dark++
+            x += 2
+        }
+        y += 2
+    }
+    return if (total == 0) 0f else dark.toFloat() / total
+}
+
+/**
+ * Width of the balloon-colored run on one scan row, as a fraction of the
+ * detected width. An oval is narrow near the top and bottom rows and wide in
+ * the middle; a square box is full width on every row. This survives light
+ * backgrounds touching the balloon, where corner samples alone look square.
+ */
+private fun fireonRowWidthFraction(
+    bitmap: Bitmap, bgColor: Int, left: Int, right: Int, y: Int,
+): Float {
+    if (y !in 0 until bitmap.height) return 0f
+    var first = -1
+    var last = -1
+    var x = left.coerceAtLeast(0)
+    val xEnd = right.coerceAtMost(bitmap.width - 1)
+    while (x <= xEnd) {
+        if (fireonIsBalloonPixel(bitmap.getPixel(x, y), bgColor)) {
+            if (first < 0) first = x
+            last = x
+        }
+        x += 2
+    }
+    if (first < 0) return 0f
+    return (last - first).toFloat() / (right - left).coerceAtLeast(1)
+}
+
+private fun fireonColumnHeightFraction(
+    bitmap: Bitmap, bgColor: Int, top: Int, bottom: Int, x: Int,
+): Float {
+    if (x !in 0 until bitmap.width) return 0f
+    var first = -1
+    var last = -1
+    var y = top.coerceAtLeast(0)
+    val yEnd = bottom.coerceAtMost(bitmap.height - 1)
+    while (y <= yEnd) {
+        if (fireonIsBalloonPixel(bitmap.getPixel(x, y), bgColor)) {
+            if (first < 0) first = y
+            last = y
+        }
+        y += 2
+    }
+    if (first < 0) return 0f
+    return (last - first).toFloat() / (bottom - top).coerceAtLeast(1)
+}
+
+/**
+ * A speech tail is a narrow balloon-colored wedge sticking out of the bounds,
+ * tapering away from the balloon. Narration boxes have no tail.
+ */
+private fun fireonHasTail(
+    bitmap: Bitmap, bgColor: Int, left: Int, top: Int, right: Int, bottom: Int,
+): Boolean {
+    val w = right - left
+    val h = bottom - top
+    // Below and above: scan rows outside, look for a light run much narrower
+    // than the balloon but clearly present, near the horizontal span.
+    for (dir in intArrayOf(1, -1)) {
+        var found = 0
+        for (i in 1..6) {
+            val y = if (dir > 0) bottom + i * 3 else top - i * 3
+            val frac = fireonRowWidthFraction(bitmap, bgColor, left, right, y)
+            if (frac in 0.04f..0.45f) found++
+        }
+        if (found >= 3) return true
+    }
+    for (dir in intArrayOf(1, -1)) {
+        var found = 0
+        for (i in 1..6) {
+            val x = if (dir > 0) right + i * 3 else left - i * 3
+            val frac = fireonColumnHeightFraction(bitmap, bgColor, top, bottom, x)
+            if (frac in 0.04f..0.45f) found++
+        }
+        if (found >= 3) return true
+    }
+    return false
+}
+
+/**
+ * Shape decision by scoring many contour samples instead of four corners:
+ * corner fill, scan-row/column widths near the edges versus the middle,
+ * dark outline arc passing through the corner zones, speech tail, and
+ * narration-box proportions. Speech defaults to oval; square needs strong
+ * evidence, because a square cover over a round balloon is the visible error.
+ */
+fun fireonIsOvalBalloon(
+    source: Bitmap, bgColor: Int,
+    left: Int, top: Int, right: Int, bottom: Int, textBox: Rect,
+): Boolean {
+    val w = (right - left).coerceAtLeast(1)
+    val h = (bottom - top).coerceAtLeast(1)
     val cw = maxOf(6, (w * 0.14f).toInt())
     val ch = maxOf(6, (h * 0.14f).toInt())
-    val corners = listOf(
-        fireonLightFraction(source, bgColor, left, top, left + cw, top + ch),
-        fireonLightFraction(source, bgColor, right - cw, top, right, top + ch),
-        fireonLightFraction(source, bgColor, left, bottom - ch, left + cw, bottom),
-        fireonLightFraction(source, bgColor, right - cw, bottom - ch, right, bottom),
-    ).average().toFloat()
-    val edges = listOf(
-        fireonLightFraction(source, bgColor, left + w / 2 - cw / 2, top, left + w / 2 + cw / 2, top + ch),
-        fireonLightFraction(source, bgColor, left + w / 2 - cw / 2, bottom - ch, left + w / 2 + cw / 2, bottom),
-        fireonLightFraction(source, bgColor, left, top + h / 2 - ch / 2, left + cw, top + h / 2 + ch / 2),
-        fireonLightFraction(source, bgColor, right - cw, top + h / 2 - ch / 2, right, top + h / 2 + ch / 2),
-    ).average().toFloat()
-    val oval = when {
-        corners > 0.72f -> false
-        corners < 0.45f && edges > 0.55f -> true
-        // Uncertain: narration boxes are wide and square, speech is round.
-        w > h * 2.6f && corners > 0.4f -> false
-        else -> true
+    val cornerZones = listOf(
+        intArrayOf(left, top, left + cw, top + ch),
+        intArrayOf(right - cw, top, right, top + ch),
+        intArrayOf(left, bottom - ch, left + cw, bottom),
+        intArrayOf(right - cw, bottom - ch, right, bottom),
+    )
+    val corners = cornerZones.map {
+        fireonLightFraction(source, bgColor, it[0], it[1], it[2], it[3])
+    }.average().toFloat()
+    // Dark arc inside the corner zones (inset from the extreme edge, where a
+    // square box keeps its straight outline) means a curved balloon outline.
+    val arcCorners = cornerZones.count { z ->
+        val insetX = (z[2] - z[0]) / 4
+        val insetY = (z[3] - z[1]) / 4
+        val dark = fireonDarkFraction(
+            source, z[0] + insetX, z[1] + insetY, z[2] - insetX, z[3] - insetY,
+        )
+        dark in 0.03f..0.45f
     }
-    return RectF(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat()) to oval
+    val edgeRows = listOf(
+        fireonRowWidthFraction(source, bgColor, left, right, top + (h * 0.06f).toInt()),
+        fireonRowWidthFraction(source, bgColor, left, right, bottom - (h * 0.06f).toInt()),
+        fireonColumnHeightFraction(source, bgColor, top, bottom, left + (w * 0.06f).toInt()),
+        fireonColumnHeightFraction(source, bgColor, top, bottom, right - (w * 0.06f).toInt()),
+    ).average().toFloat()
+    val midRows = listOf(
+        fireonRowWidthFraction(source, bgColor, left, right, top + h / 2),
+        fireonColumnHeightFraction(source, bgColor, top, bottom, left + w / 2),
+    ).average().toFloat()
+    val tail = fireonHasTail(source, bgColor, left, top, right, bottom)
+    val wide = w > h * 2.4f
+    val touchesEdge = left <= 3 || top <= 3 ||
+        right >= source.width - 4 || bottom >= source.height - 4
+    // Text filling almost the whole width reads as a narration box; speech
+    // text sits centered with clear padding on the sides.
+    val textFill = textBox.width().toFloat() / w
+
+    var ovalScore = 0
+    var squareScore = 0
+    if (corners < 0.5f) ovalScore += 3 else if (corners > 0.85f) squareScore += 2
+    if (edgeRows < midRows - 0.18f) ovalScore += 3
+    else if (edgeRows > 0.92f) squareScore += 2
+    if (arcCorners >= 2) ovalScore += 3
+    if (tail) ovalScore += 3
+    if (wide && corners > 0.55f) squareScore += 2
+    if (wide && touchesEdge) squareScore += 1
+    if (textFill > 0.88f && corners > 0.7f) squareScore += 1
+    // Bias to oval for speech: square only on clearly stronger evidence.
+    return squareScore < ovalScore + 2
 }
 
 private fun wrapText(text: String, paint: Paint, maxWidth: Float): List<String> {
