@@ -24,6 +24,7 @@ import android.view.View.LAYER_TYPE_HARDWARE
 import android.view.View.LAYER_TYPE_NONE
 import android.view.WindowManager
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.viewModels
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.core.Animatable
@@ -138,7 +139,12 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.sample
+import eu.kanade.tachiyomi.ui.reader.translate.FireonOverlayState
+import eu.kanade.tachiyomi.ui.reader.translate.FireonTranslateOverlay
+import eu.kanade.tachiyomi.ui.reader.translate.fireonTranslatePage
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.util.lang.launchIO
@@ -854,6 +860,45 @@ class ReaderActivity : BaseActivity() {
                         }
                     }
 
+                    var fireonOverlay by remember {
+                        mutableStateOf<FireonOverlayState?>(null)
+                    }
+                    val startFireonTranslate: (Boolean) -> Unit = { fromDialog ->
+                        // Immediate feedback: overlay with progress right on tap,
+                        // translation drawn over the page, no new screen.
+                        fireonOverlay = FireonOverlayState.Loading("Preparando a página...")
+                        val onReady: (String) -> Unit = { path ->
+                            lifecycleScope.launch {
+                                try {
+                                    val (original, translated) = fireonTranslatePage(
+                                        this@ReaderActivity,
+                                        path,
+                                    ) { stage ->
+                                        lifecycleScope.launch(Dispatchers.Main) {
+                                            if (fireonOverlay is FireonOverlayState.Loading) {
+                                                fireonOverlay = FireonOverlayState.Loading(stage)
+                                            }
+                                        }
+                                    }
+                                    fireonOverlay = FireonOverlayState.Done(original, translated)
+                                    viewModel.prefetchNextPageTranslation()
+                                } catch (e: Throwable) {
+                                    fireonOverlay = FireonOverlayState.Error(
+                                        e.message ?: e.toString(),
+                                    )
+                                }
+                            }
+                        }
+                        val onError: (String) -> Unit = { message ->
+                            fireonOverlay = FireonOverlayState.Error(message)
+                        }
+                        if (fromDialog) {
+                            viewModel.prepareTranslatePage(onReady, onError)
+                        } else {
+                            viewModel.prepareCurrentPageTranslate(onReady, onError)
+                        }
+                    }
+
                     ReaderContentOverlay(
                         brightness = state.brightnessOverlayValue,
                         color = colorOverlay.takeIf { colorOverlayEnabled },
@@ -909,20 +954,7 @@ class ReaderActivity : BaseActivity() {
                         },
                         onClickChapterList = viewModel::openChapterListDialog,
                         onClickSettings = viewModel::openSettingsDialog,
-                        onClickTranslate = {
-                            toast("Traduzindo página...")
-                            viewModel.prepareCurrentPageTranslate(
-                                onReady = { path ->
-                                    startActivity(
-                                        android.content.Intent(
-                                            this@ReaderActivity,
-                                            eu.kanade.tachiyomi.ui.reader.translate.FireonTranslateActivity::class.java,
-                                        ).putExtra("page_path", path),
-                                    )
-                                },
-                                onError = { message -> toast(message) },
-                            )
-                        },
+                        onClickTranslate = { startFireonTranslate(false) },
 
                         // Auto-scroll options
                         autoScrollEnabled = state.autoScrollEnabled,
@@ -959,6 +991,22 @@ class ReaderActivity : BaseActivity() {
                         navigatorShowScrubPreview = navigatorScrubPreview,
                         loadScrubPreview = loadScrubPreview,
                     )
+
+                    fireonOverlay?.let { overlayState ->
+                        BackHandler { fireonOverlay = null }
+                        FireonTranslateOverlay(
+                            state = overlayState,
+                            onToggle = {
+                                val current = fireonOverlay
+                                if (current is FireonOverlayState.Done) {
+                                    fireonOverlay = current.copy(
+                                        showOriginal = !current.showOriginal,
+                                    )
+                                }
+                            },
+                            onClose = { fireonOverlay = null },
+                        )
+                    }
 
                     if (flashOnPageChange && eInkProfile.isEnabled) {
                         DisplayRefreshHost(
@@ -1019,20 +1067,7 @@ class ReaderActivity : BaseActivity() {
                                 onSetAsCover = viewModel::setAsCover,
                                 onShare = viewModel::shareImage,
                                 onSave = viewModel::saveImage,
-                                onTranslate = {
-                                    toast("Traduzindo página...")
-                                    viewModel.prepareTranslatePage(
-                                        onReady = { path ->
-                                            startActivity(
-                                                android.content.Intent(
-                                                    this@ReaderActivity,
-                                                    eu.kanade.tachiyomi.ui.reader.translate.FireonTranslateActivity::class.java,
-                                                ).putExtra("page_path", path),
-                                            )
-                                        },
-                                        onError = { message -> toast(message) },
-                                    )
-                                },
+                                onTranslate = { startFireonTranslate(true) },
                                 buttonColorValue = pageActionButtonColor,
                                 labelColorValue = pageActionLabelColor,
                                 onButtonColorChange = pageActionButtonColorPref::set,

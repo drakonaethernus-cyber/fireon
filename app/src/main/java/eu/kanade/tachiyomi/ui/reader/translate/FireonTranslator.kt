@@ -2,19 +2,24 @@ package eu.kanade.tachiyomi.ui.reader.translate
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.util.LruCache
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.coroutines.resume
@@ -34,21 +39,126 @@ object FireonTranslatorPrefs {
     }
 }
 
-data class FireonBlock(val text: String, val box: Rect)
+/** box = bounds of the original text itself (not the whole balloon). */
+data class FireonBlock(val text: String, val box: Rect, val lineHeight: Float)
 
-suspend fun fireonOcr(bitmap: Bitmap): List<FireonBlock> = suspendCancellableCoroutine { cont ->
-    val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-    recognizer.process(InputImage.fromBitmap(bitmap, 0))
-        .addOnSuccessListener { result ->
-            val raw = result.textBlocks.mapNotNull { b ->
-                val box = b.boundingBox ?: return@mapNotNull null
-                val text = b.text.replace("\n", " ").trim()
-                if (text.length < 2) null else FireonBlock(text, box)
-            }
-            val blocks = fireonGroupBlocks(raw)
-            if (cont.isActive) cont.resume(blocks)
+private val fireonMemoryCache = LruCache<String, Bitmap>(6)
+
+fun fireonCacheFile(context: Context, sourcePath: String): File {
+    val dir = File(context.cacheDir, "fireon_translated").apply { mkdirs() }
+    val hash = sourcePath.hashCode().toString(16) + "_" + File(sourcePath).length()
+    return File(dir, "translated_$hash.jpg")
+}
+
+/**
+ * Full fast pipeline for one page. Returns original to translated.
+ * Cache: memory, then JPEG on disk; OCR on a downscaled copy; ONE API call
+ * with every balloon together.
+ */
+suspend fun fireonTranslatePage(
+    context: Context,
+    path: String,
+    onStage: (String) -> Unit = {},
+): Pair<Bitmap, Bitmap> = withContext(Dispatchers.IO) {
+    val cache = fireonCacheFile(context, path)
+    val key = cache.absolutePath
+    val src = BitmapFactory.decodeFile(path)
+        ?: throw IllegalStateException("Não consegui abrir a imagem da página")
+    fireonMemoryCache.get(key)?.let { return@withContext src to it }
+    if (cache.exists()) {
+        BitmapFactory.decodeFile(cache.absolutePath)?.let {
+            fireonMemoryCache.put(key, it)
+            return@withContext src to it
         }
-        .addOnFailureListener { e -> if (cont.isActive) cont.resumeWithException(e) }
+    }
+    onStage("Lendo os balões...")
+    val blocks = fireonOcr(src)
+    if (blocks.isEmpty()) throw IllegalStateException("Nenhum texto encontrado nesta página")
+    onStage("Traduzindo ${blocks.size} balões...")
+    val translations = fireonTranslateTexts(context, blocks.map { it.text })
+    onStage("Desenhando nos balões...")
+    val drawn = fireonDrawTranslations(src, blocks, translations)
+    runCatching {
+        FileOutputStream(cache).use { drawn.compress(Bitmap.CompressFormat.JPEG, 88, it) }
+    }
+    fireonMemoryCache.put(key, drawn)
+    src to drawn
+}
+
+suspend fun fireonOcr(bitmap: Bitmap): List<FireonBlock> {
+    // OCR is much faster on a smaller copy; balloon text stays readable.
+    val maxDim = 1500
+    val scale = minOf(1f, maxDim.toFloat() / maxOf(bitmap.width, bitmap.height))
+    val ocrBitmap = if (scale < 1f) {
+        Bitmap.createScaledBitmap(
+            bitmap,
+            (bitmap.width * scale).toInt().coerceAtLeast(1),
+            (bitmap.height * scale).toInt().coerceAtLeast(1),
+            true,
+        )
+    } else {
+        bitmap
+    }
+    val raw = suspendCancellableCoroutine { cont ->
+        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        recognizer.process(InputImage.fromBitmap(ocrBitmap, 0))
+            .addOnSuccessListener { result ->
+                val blocks = result.textBlocks.mapNotNull { b ->
+                    val box = b.boundingBox ?: return@mapNotNull null
+                    val text = b.text.replace("\n", " ").trim()
+                    if (text.length < 2) return@mapNotNull null
+                    val lines = b.lines.size.coerceAtLeast(1)
+                    FireonBlock(text, box, box.height().toFloat() / lines)
+                }
+                if (cont.isActive) cont.resume(blocks)
+            }
+            .addOnFailureListener { e -> if (cont.isActive) cont.resumeWithException(e) }
+    }
+    val inv = 1f / scale
+    val scaled = if (scale < 1f) {
+        raw.map { b ->
+            FireonBlock(
+                b.text,
+                Rect(
+                    (b.box.left * inv).toInt(), (b.box.top * inv).toInt(),
+                    (b.box.right * inv).toInt(), (b.box.bottom * inv).toInt(),
+                ),
+                b.lineHeight * inv,
+            )
+        }
+    } else {
+        raw
+    }
+    return fireonGroupBlocks(scaled)
+}
+
+/**
+ * Merge only blocks that clearly belong to the same balloon: strong horizontal
+ * overlap and a small vertical gap. Loose merging was creating giant boxes
+ * covering whole panels.
+ */
+fun fireonGroupBlocks(raw: List<FireonBlock>): List<FireonBlock> {
+    if (raw.size < 2) return raw
+    val sorted = raw.sortedWith(compareBy({ it.box.top }, { it.box.left }))
+    val groups = mutableListOf<MutableList<FireonBlock>>()
+    for (block in sorted) {
+        val target = groups.firstOrNull { group ->
+            val union = group.fold(Rect(group[0].box)) { acc, b -> acc.union(b.box); acc }
+            val gapY = maxOf(block.box.top - union.bottom, union.top - block.box.bottom)
+            val overlapX = minOf(block.box.right, union.right) - maxOf(block.box.left, union.left)
+            val minWidth = minOf(block.box.width(), union.width()).coerceAtLeast(1)
+            gapY <= block.lineHeight * 0.7f && overlapX > minWidth * 0.4f
+        }
+        if (target != null) target.add(block) else groups.add(mutableListOf(block))
+    }
+    return groups.map { group ->
+        val union = group.fold(Rect(group[0].box)) { acc, b -> acc.union(b.box); acc }
+        FireonBlock(
+            group.joinToString(" ") { it.text },
+            union,
+            group.map { it.lineHeight }.average().toFloat(),
+        )
+    }
 }
 
 fun fireonTranslateTexts(context: Context, texts: List<String>): List<String> {
@@ -57,21 +167,20 @@ fun fireonTranslateTexts(context: Context, texts: List<String>): List<String> {
     val base = FireonTranslatorPrefs.baseUrl(context).trimEnd('/')
     val model = FireonTranslatorPrefs.model(context)
     val numbered = texts.mapIndexed { i, t -> "${i + 1}. $t" }.joinToString("\n")
-    val prompt = "Você é tradutor profissional de mangá e HQ. Traduza cada fala numerada para " +
-        "português brasileiro natural e coloquial, como seria publicado no Brasil. Adapte o tamanho " +
-        "para caber no balão original: prefira frases curtas e diretas sem perder o sentido. Mantenha " +
-        "o tom de cada fala (grito continua grito, sussurro continua sussurro, piada continua piada), " +
-        "mantenha nomes próprios e termos consagrados, e preserve pontuação expressiva como ! ? ... " +
-        "Responda SOMENTE com as falas traduzidas, uma por linha, mantendo a numeração, sem explicações " +
-        "e sem aspas.\n\n$numbered"
+    // Short prompt = faster response. Signs/SFX come back as [IGNORAR] and are
+    // left untouched on the page, like the reference translator.
+    val prompt = "Traduza cada fala numerada de HQ para português brasileiro natural e curto, " +
+        "para caber no balão, mantendo tom e nomes. Se for letreiro de loja, placa, logo ou " +
+        "efeito sonoro, responda só [IGNORAR]. Responda só as linhas numeradas, sem aspas.\n\n$numbered"
     val body = JSONObject()
         .put("model", model)
+        .put("temperature", 0)
         .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", prompt)))
         .toString()
     val conn = URL("$base/chat/completions").openConnection() as HttpURLConnection
     conn.requestMethod = "POST"
-    conn.connectTimeout = 30000
-    conn.readTimeout = 90000
+    conn.connectTimeout = 20000
+    conn.readTimeout = 60000
     conn.setRequestProperty("Content-Type", "application/json")
     conn.setRequestProperty("Authorization", "Bearer $key")
     conn.doOutput = true
@@ -97,36 +206,48 @@ fun fireonDrawTranslations(source: Bitmap, blocks: List<FireonBlock>, translatio
     val canvas = Canvas(out)
     val bg = Paint(Paint.ANTI_ALIAS_FLAG)
     val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.BLACK
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         textAlign = Paint.Align.CENTER
     }
     blocks.forEachIndexed { i, block ->
-        val text = translations.getOrNull(i)?.takeIf { it.isNotBlank() } ?: return@forEachIndexed
-        val pad = maxOf(6f, block.box.width() * 0.04f)
-        val rect = RectF(
-            block.box.left - pad, block.box.top - pad,
-            block.box.right + pad, block.box.bottom + pad,
-        )
+        val text = translations.getOrNull(i)?.trim().orEmpty()
+        if (text.isBlank() || text.equals("[IGNORAR]", ignoreCase = true)) return@forEachIndexed
+        if (text.equals(block.text, ignoreCase = true)) return@forEachIndexed
+
+        // Tight box: the original text bounds plus a tiny margin. Never wider
+        // than the original text area; long translations get a smaller font
+        // instead of a bigger box.
+        val padX = maxOf(3f, block.box.width() * 0.03f)
+        val padY = maxOf(2f, block.lineHeight * 0.12f)
+        val maxWidth = block.box.width() + padX * 2
+        var size = (block.lineHeight * 0.82f).coerceIn(11f, 72f)
+        var lines: List<String>
+        while (true) {
+            tp.textSize = size
+            lines = wrapText(text, tp, maxWidth - padX * 2)
+            val neededH = lines.size * size * 1.12f
+            if (neededH <= block.box.height() + padY * 2 || size <= 10f) break
+            size -= 1.5f
+        }
+        // Box sized to the translated text, centered on the original text.
+        val textW = lines.maxOf { tp.measureText(it) }
+        val boxW = minOf(maxWidth, textW + padX * 2)
+        val boxH = lines.size * size * 1.12f + padY * 2
+        val cx = block.box.centerX().toFloat()
+        val cy = block.box.centerY().toFloat()
+        val rect = RectF(cx - boxW / 2, cy - boxH / 2, cx + boxW / 2, cy + boxH / 2)
+
         val bgColor = fireonSampleBackground(source, block.box)
         bg.color = bgColor
         val luminance = (0.299 * Color.red(bgColor) + 0.587 * Color.green(bgColor) +
             0.114 * Color.blue(bgColor)) / 255.0
         tp.color = if (luminance < 0.45) Color.WHITE else Color.BLACK
-        canvas.drawRoundRect(rect, pad * 1.5f, pad * 1.5f, bg)
-        var size = (block.box.height() / 2.2f).coerceIn(14f, 64f)
-        var lines: List<String>
-        while (true) {
-            tp.textSize = size
-            lines = wrapText(text, tp, rect.width() - pad * 2)
-            val needed = lines.size * size * 1.15f
-            if (needed <= rect.height() - pad || size <= 12f) break
-            size -= 2f
-        }
-        val lineH = size * 1.15f
-        var y = rect.centerY() - (lines.size - 1) * lineH / 2 + size * 0.35f
+        canvas.drawRoundRect(rect, 6f, 6f, bg)
+
+        val lineH = size * 1.12f
+        var y = cy - (lines.size - 1) * lineH / 2 + size * 0.35f
         for (line in lines) {
-            canvas.drawText(line, rect.centerX(), y, tp)
+            canvas.drawText(line, cx, y, tp)
             y += lineH
         }
     }
@@ -147,33 +268,6 @@ private fun wrapText(text: String, paint: Paint, maxWidth: Float): List<String> 
     }
     if (current.isNotEmpty()) lines.add(current)
     return lines.ifEmpty { listOf(text) }
-}
-
-fun fireonCacheFile(context: Context, sourcePath: String): File {
-    val dir = File(context.cacheDir, "fireon_translated").apply { mkdirs() }
-    val hash = sourcePath.hashCode().toString(16) + "_" + File(sourcePath).length()
-    return File(dir, "translated_$hash.png")
-}
-
-
-fun fireonGroupBlocks(raw: List<FireonBlock>): List<FireonBlock> {
-    if (raw.size < 2) return raw
-    val sorted = raw.sortedWith(compareBy({ it.box.top }, { it.box.left }))
-    val groups = mutableListOf<MutableList<FireonBlock>>()
-    for (block in sorted) {
-        val target = groups.firstOrNull { group ->
-            val union = group.fold(Rect(group[0].box)) { acc, b -> acc.union(b.box); acc }
-            val gapY = maxOf(block.box.top - union.bottom, union.top - block.box.bottom)
-            val overlapX = minOf(block.box.right, union.right) - maxOf(block.box.left, union.left)
-            val lineH = maxOf(block.box.height(), union.height() / group.size)
-            gapY in -lineH..(lineH * 1.2).toInt() && overlapX > -lineH
-        }
-        if (target != null) target.add(block) else groups.add(mutableListOf(block))
-    }
-    return groups.map { group ->
-        val union = group.fold(Rect(group[0].box)) { acc, b -> acc.union(b.box); acc }
-        FireonBlock(group.joinToString(" ") { it.text }, union)
-    }
 }
 
 fun fireonSampleBackground(bitmap: Bitmap, box: Rect): Int {

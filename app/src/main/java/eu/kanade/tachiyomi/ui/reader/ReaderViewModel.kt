@@ -44,6 +44,8 @@ import eu.kanade.tachiyomi.ui.reader.model.daysOnShelf
 import eu.kanade.tachiyomi.ui.reader.model.shouldCelebrateFinale
 import eu.kanade.tachiyomi.ui.reader.model.shouldRecordCompletion
 import eu.kanade.tachiyomi.ui.reader.setting.MangaReaderPageDimensions
+import eu.kanade.tachiyomi.ui.reader.translate.FireonTranslatorPrefs
+import eu.kanade.tachiyomi.ui.reader.translate.fireonTranslatePage
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderOrientation
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.ui.reader.setting.ReadingMode
@@ -2050,14 +2052,42 @@ class ReaderViewModel @JvmOverloads constructor(
         val context = Injekt.get<Application>()
         viewModelScope.launchNonCancellable {
             try {
-                val dir = java.io.File(context.cacheDir, "fireon_translate").apply { mkdirs() }
-                val file = java.io.File(dir, "page_${System.currentTimeMillis()}.img")
-                stream().use { input -> file.outputStream().use { input.copyTo(it) } }
+                val file = fireonPageFile(context, page)
+                if (!file.exists() || file.length() == 0L) {
+                    stream().use { input -> file.outputStream().use { input.copyTo(it) } }
+                }
                 if (file.length() == 0L) throw IllegalStateException("arquivo da página ficou vazio")
                 withUIContext { onReady(file.absolutePath) }
             } catch (e: Throwable) {
                 logcat(LogPriority.ERROR, e)
                 withUIContext { onError("Tradutor: falha ao preparar a página: ${e.message ?: e}") }
+            }
+        }
+    }
+
+    // Stable file per page so the translation cache actually hits on re-tap
+    // and so the next page can be pre-translated in the background.
+    private fun fireonPageFile(context: Application, page: ReaderPage): java.io.File {
+        val dir = java.io.File(context.cacheDir, "fireon_translate").apply { mkdirs() }
+        val identity = "${page.chapter.chapter.id}_${page.index}_${page.imageUrl ?: page.url}"
+        return java.io.File(dir, "page_${identity.hashCode().toString(16)}.img")
+    }
+
+    /** Pre-translate the next page while the user reads the current one. */
+    fun prefetchNextPageTranslation() {
+        val context = Injekt.get<Application>()
+        if (FireonTranslatorPrefs.apiKey(context).isBlank()) return
+        val pages = state.value.currentChapter?.pages ?: return
+        val next = pages.getOrNull(state.value.currentPage) ?: return
+        if (next.status != Page.State.READY) return
+        val stream = next.stream ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val file = fireonPageFile(context, next)
+                if (!file.exists() || file.length() == 0L) {
+                    stream().use { input -> file.outputStream().use { input.copyTo(it) } }
+                }
+                if (file.length() > 0L) fireonTranslatePage(context, file.absolutePath)
             }
         }
     }
