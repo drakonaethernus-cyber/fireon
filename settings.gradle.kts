@@ -93,3 +93,14 @@ if (privateGeminiModuleDir.isNotEmpty()) {
         project(":private-gemini-bridge").projectDir = privateModule
     }
 }
+
+gradle.buildFinished {
+    val failure = this.failure
+    if (failure != null) {
+        var cause: Throwable? = failure
+        while (cause != null) {
+            println("::error::FIREON_BUILD_ERROR: " + cause.toString().replace("\n", " | ").take(900))
+            cause = cause.cause
+        }
+    }
+}
