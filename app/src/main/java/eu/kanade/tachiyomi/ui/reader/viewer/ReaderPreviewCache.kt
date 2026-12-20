@@ -35,9 +35,14 @@ object ReaderPreviewCache {
     internal val sizeKb: Int
         get() = cache.size()
 
-    fun key(chapterId: Long?, pageIndex: Int, cropBorders: Boolean): String? {
+    fun key(
+        chapterId: Long?,
+        pageIndex: Int,
+        cropBorders: Boolean,
+        translated: Boolean = false,
+    ): String? {
         if (chapterId == null) return null
-        return "$chapterId:$pageIndex:${if (cropBorders) 1 else 0}"
+        return "$chapterId:$pageIndex:${if (cropBorders) 1 else 0}:${if (translated) 1 else 0}"
     }
 
     fun get(key: String): Entry? {

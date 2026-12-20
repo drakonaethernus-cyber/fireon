@@ -139,9 +139,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.sample
-import eu.kanade.tachiyomi.ui.reader.translate.FireonOverlayState
-import eu.kanade.tachiyomi.ui.reader.translate.FireonTranslateOverlay
-import eu.kanade.tachiyomi.ui.reader.translate.fireonTranslatePage
+import eu.kanade.tachiyomi.ui.reader.translate.FireonTranslationMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -860,43 +858,23 @@ class ReaderActivity : BaseActivity() {
                         }
                     }
 
-                    var fireonOverlay by remember {
-                        mutableStateOf<FireonOverlayState?>(null)
-                    }
-                    val startFireonTranslate: (Boolean) -> Unit = { fromDialog ->
-                        // Immediate feedback: overlay with progress right on tap,
-                        // translation drawn over the page, no new screen.
-                        fireonOverlay = FireonOverlayState.Loading("Preparando a página...")
-                        val onReady: (String) -> Unit = { path ->
-                            lifecycleScope.launch {
-                                try {
-                                    val (original, translated) = fireonTranslatePage(
-                                        this@ReaderActivity,
-                                        path,
-                                    ) { stage ->
-                                        lifecycleScope.launch(Dispatchers.Main) {
-                                            if (fireonOverlay is FireonOverlayState.Loading) {
-                                                fireonOverlay = FireonOverlayState.Loading(stage)
-                                            }
-                                        }
-                                    }
-                                    fireonOverlay = FireonOverlayState.Done(original, translated)
-                                    viewModel.prefetchNextPageTranslation()
-                                } catch (e: Throwable) {
-                                    fireonOverlay = FireonOverlayState.Error(
-                                        e.message ?: e.toString(),
-                                    )
-                                }
-                            }
-                        }
-                        val onError: (String) -> Unit = { message ->
-                            fireonOverlay = FireonOverlayState.Error(message)
-                        }
-                        if (fromDialog) {
-                            viewModel.prepareTranslatePage(onReady, onError)
-                        } else {
-                            viewModel.prepareCurrentPageTranslate(onReady, onError)
-                        }
+                    // Fireon: translation happens on the page itself. Toggling
+                    // recreates the visible page views in place; the holders
+                    // then render the translated image with native zoom and
+                    // page turns. No overlay, no second screen.
+                    val toggleFireonTranslate: () -> Unit = {
+                        val enabled = FireonTranslationMode.toggle()
+                        android.widget.Toast.makeText(
+                            this@ReaderActivity,
+                            if (enabled) {
+                                "Traduzindo as páginas aqui no leitor..."
+                            } else {
+                                "Tradução desligada, páginas originais"
+                            },
+                            android.widget.Toast.LENGTH_SHORT,
+                        ).show()
+                        state.viewer?.refreshPages()
+                        if (enabled) viewModel.prefetchNeighborTranslations()
                     }
 
                     ReaderContentOverlay(
@@ -954,7 +932,7 @@ class ReaderActivity : BaseActivity() {
                         },
                         onClickChapterList = viewModel::openChapterListDialog,
                         onClickSettings = viewModel::openSettingsDialog,
-                        onClickTranslate = { startFireonTranslate(false) },
+                        onClickTranslate = { toggleFireonTranslate() },
 
                         // Auto-scroll options
                         autoScrollEnabled = state.autoScrollEnabled,
@@ -991,22 +969,6 @@ class ReaderActivity : BaseActivity() {
                         navigatorShowScrubPreview = navigatorScrubPreview,
                         loadScrubPreview = loadScrubPreview,
                     )
-
-                    fireonOverlay?.let { overlayState ->
-                        BackHandler { fireonOverlay = null }
-                        FireonTranslateOverlay(
-                            state = overlayState,
-                            onToggle = {
-                                val current = fireonOverlay
-                                if (current is FireonOverlayState.Done) {
-                                    fireonOverlay = current.copy(
-                                        showOriginal = !current.showOriginal,
-                                    )
-                                }
-                            },
-                            onClose = { fireonOverlay = null },
-                        )
-                    }
 
                     if (flashOnPageChange && eInkProfile.isEnabled) {
                         DisplayRefreshHost(
@@ -1067,7 +1029,7 @@ class ReaderActivity : BaseActivity() {
                                 onSetAsCover = viewModel::setAsCover,
                                 onShare = viewModel::shareImage,
                                 onSave = viewModel::saveImage,
-                                onTranslate = { startFireonTranslate(true) },
+                                onTranslate = { toggleFireonTranslate() },
                                 buttonColorValue = pageActionButtonColor,
                                 labelColorValue = pageActionLabelColor,
                                 onButtonColorChange = pageActionButtonColorPref::set,

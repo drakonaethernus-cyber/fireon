@@ -19,6 +19,8 @@ import com.tadami.aurora.databinding.ReaderErrorBinding
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.ui.reader.model.InsertPage
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
+import eu.kanade.tachiyomi.ui.reader.translate.FireonTranslationMode
+import eu.kanade.tachiyomi.ui.reader.translate.fireonTranslatedStream
 import eu.kanade.tachiyomi.ui.reader.viewer.ProcessedPageImage
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderPageImageView
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderPreviewCache
@@ -380,7 +382,10 @@ class WebtoonPageHolder(
         progressIndicator.setProgress(0)
 
         val currentPage = page ?: return
-        val streamFn = currentPage.stream ?: run {
+        // Fireon: translated image rendered by the webtoon reader itself,
+        // continuous scroll and zoom stay native.
+        val streamFn = fireonTranslatedStream(frame.context, currentPage)
+            ?: currentPage.stream ?: run {
             markDecodeError()
             return
         }
@@ -489,6 +494,7 @@ class WebtoonPageHolder(
                                         chapterId = currentPage.chapter.chapter.id,
                                         pageIndex = currentPage.index,
                                         cropBorders = viewer.config.imageCropBorders,
+                                        translated = FireonTranslationMode.enabled,
                                     )
                                 } else {
                                     null

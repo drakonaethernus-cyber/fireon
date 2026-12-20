@@ -42,6 +42,12 @@ interface Viewer {
     fun setChapters(chapters: ViewerChapters)
 
     /**
+     * Recreates visible page views in place, keeping position. Used when the
+     * page image source changes, e.g. Fireon translation mode toggled.
+     */
+    fun refreshPages() {}
+
+    /**
      * Tells this viewer to move to the given [page].
      */
     fun moveToPage(page: ReaderPage)

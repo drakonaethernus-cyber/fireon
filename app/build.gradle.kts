@@ -17,6 +17,26 @@ val hasPrivateGeminiBridge = findProject(":private-gemini-bridge") != null
 android {
     namespace = "com.tadami.aurora"
 
+    // Fireon: fixed debug signing key so every cloud build installs over
+    // the previous one. The keystore ships base64-encoded as text and is
+    // decoded here at configuration time.
+    signingConfigs {
+        getByName("debug") {
+            val encoded = file("fireon-debug.keystore.b64")
+            if (encoded.exists()) {
+                val decoded = layout.buildDirectory.file("fireon-debug.keystore").get().asFile
+                decoded.parentFile.mkdirs()
+                decoded.writeBytes(
+                    java.util.Base64.getMimeDecoder().decode(encoded.readText()),
+                )
+                storeFile = decoded
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
+
     defaultConfig {
         applicationId = "com.tadami.aurora"
         versionCode = 221

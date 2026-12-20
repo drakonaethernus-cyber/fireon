@@ -759,6 +759,10 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
      * Resets the adapter in order to recreate all the views. Used when a image configuration is
      * changed.
      */
+    override fun refreshPages() {
+        refreshAdapter()
+    }
+
     internal fun refreshAdapter() {
         if (!isIdle) {
             pendingConfigRefresh = true

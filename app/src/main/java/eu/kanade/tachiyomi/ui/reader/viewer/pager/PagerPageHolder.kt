@@ -11,6 +11,8 @@ import com.tadami.aurora.databinding.ReaderErrorBinding
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.ui.reader.model.InsertPage
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
+import eu.kanade.tachiyomi.ui.reader.translate.FireonTranslationMode
+import eu.kanade.tachiyomi.ui.reader.translate.fireonTranslatedStream
 import eu.kanade.tachiyomi.ui.reader.viewer.ProcessedPageImage
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderPageImageView
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderPreviewCache
@@ -202,7 +204,9 @@ class PagerPageHolder(
     private suspend fun setImage() {
         progressIndicator?.setProgress(0)
 
-        val streamFn = page.stream ?: run {
+        // Fireon: when translation mode is on, the reader itself renders the
+        // translated page image; zoom and page turns stay native.
+        val streamFn = fireonTranslatedStream(context, page) ?: page.stream ?: run {
             markDecodeError()
             return
         }
@@ -282,6 +286,7 @@ class PagerPageHolder(
                             chapterId = page.chapter.chapter.id,
                             pageIndex = page.index,
                             cropBorders = viewer.config.imageCropBorders,
+                            translated = FireonTranslationMode.enabled,
                         )
                     } else {
                         null

@@ -45,6 +45,8 @@ import eu.kanade.tachiyomi.ui.reader.model.shouldCelebrateFinale
 import eu.kanade.tachiyomi.ui.reader.model.shouldRecordCompletion
 import eu.kanade.tachiyomi.ui.reader.setting.MangaReaderPageDimensions
 import eu.kanade.tachiyomi.ui.reader.translate.FireonTranslatorPrefs
+import eu.kanade.tachiyomi.ui.reader.translate.FireonTranslationMode
+import eu.kanade.tachiyomi.ui.reader.translate.fireonPretranslatePage
 import eu.kanade.tachiyomi.ui.reader.translate.fireonTranslatePage
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderOrientation
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
@@ -2073,24 +2075,28 @@ class ReaderViewModel @JvmOverloads constructor(
         return java.io.File(dir, "page_${identity.hashCode().toString(16)}.img")
     }
 
-    /** Pre-translate the next page while the user reads the current one. */
-    fun prefetchNextPageTranslation() {
+    /**
+     * Pre-translate neighboring pages while the user reads, so turning the
+     * page with translation mode on is instant. Works online and offline.
+     */
+    fun prefetchNeighborTranslations() {
+        if (!FireonTranslationMode.enabled) return
         val context = Injekt.get<Application>()
-        if (FireonTranslatorPrefs.apiKey(context).isBlank()) return
         val pages = state.value.currentChapter?.pages ?: return
-        val next = pages.getOrNull(state.value.currentPage) ?: return
-        if (next.status != Page.State.READY) return
-        val stream = next.stream ?: return
+        val current = state.value.currentPage - 1
+        val neighbors = listOfNotNull(
+            pages.getOrNull(current + 1),
+            pages.getOrNull(current + 2),
+            pages.getOrNull(current - 1),
+        ).filter { it.status == Page.State.READY && it.stream != null }
+        if (neighbors.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                val file = fireonPageFile(context, next)
-                if (!file.exists() || file.length() == 0L) {
-                    stream().use { input -> file.outputStream().use { input.copyTo(it) } }
-                }
-                if (file.length() > 0L) fireonTranslatePage(context, file.absolutePath)
-            }
+            neighbors.forEach { fireonPretranslatePage(context, it) }
         }
     }
+
+    /** Kept for compatibility: pre-translate the next page. */
+    fun prefetchNextPageTranslation() = prefetchNeighborTranslations()
 
     fun shareImage(copyToClipboard: Boolean) {
         val page = (state.value.dialog as? Dialog.PageActions)?.page
