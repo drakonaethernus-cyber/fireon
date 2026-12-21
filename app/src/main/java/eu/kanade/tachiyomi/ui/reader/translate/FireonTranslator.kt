@@ -84,13 +84,13 @@ fun fireonTranslatedCacheFile(context: Context, path: String): File =
     fireonCacheFile(
         context,
         path + (if (FireonTranslatorPrefs.offline(context)) "#offline" else "#online") +
-            "#tape3box1linked1" + (if (FireonTranslatorPrefs.inspect(context)) "#inspect1" else ""),
+            "#classif1tape3linked2" + (if (FireonTranslatorPrefs.inspect(context)) "#inspect1" else ""),
     )
 
 fun fireonLoadingCacheFile(context: Context, path: String): File =
     fireonCacheFile(
         context,
-        path + "#loading#tape3box1linked1" +
+        path + "#loading#classif1tape3linked2" +
             (if (FireonTranslatorPrefs.inspect(context)) "#inspect1" else ""),
     )
 
@@ -223,7 +223,11 @@ private fun fireonNeedsRetranslation(
                 translation.equals(block.text, ignoreCase = true))
     }
     if (block.text.count { it.isLetter() } < 3) return false
-    if (fireonIsLettering(bitmap, block)) return false
+    // Forced retranslation is only for real speech and narration. Art,
+    // lettering, credits, signs, titles, names and sound effects may stay
+    // original without being treated as a failure.
+    val kind = fireonClassify(bitmap, block).kind
+    if (kind != "fala" && kind != "caixa") return false
     val t = translation.trim()
     if (t.isBlank() || t.equals("[IGNORAR]", ignoreCase = true)) return true
     if (t.equals(block.text, ignoreCase = true)) return true
@@ -305,10 +309,11 @@ fun fireonGroupBlocks(bitmap: Bitmap, raw: List<FireonBlock>): List<FireonBlock>
     // into one union was painting gray tape across the whole chain. Split
     // OCR pieces of the same balloon trace near-identical bounds and still
     // merge. Linked interrupting bubbles merge later, keeping their parts.
-    val narrationBounds = sorted.map { fireonDetectNarrationBox(bitmap, it) }
-    val ownBounds = sorted.mapIndexed { i, it ->
-        narrationBounds[i] ?: fireonTraceBorder(bitmap, it.box).first
+    val classifications = sorted.map { fireonClassify(bitmap, it) }
+    val narrationBounds = classifications.map {
+        if (it.kind == "caixa") it.bounds else null
     }
+    val ownBounds = classifications.map { it.bounds }
     fun sameBorder(a: RectF?, b: RectF?): Boolean {
         if (a == null || b == null) return true
         val centerDist = kotlin.math.hypot(
@@ -351,7 +356,28 @@ fun fireonGroupBlocks(bitmap: Bitmap, raw: List<FireonBlock>): List<FireonBlock>
     val groups = mutableListOf<MutableList<FireonBlock>>()
     val groupBounds = mutableListOf<MutableList<RectF?>>()
     for ((index, block) in sorted.withIndex()) {
-        val targetIndex = groups.indices.firstOrNull { gi ->
+        // Fragments inside the same proven closed border are one balloon
+        // or one box, whatever the gap or overlap between the OCR pieces:
+        // one balloon, one block, one whole translation. Distinct proven
+        // borders never merge here, so a stacked chain stays separate.
+        val provenIndex = groups.indices.firstOrNull { gi ->
+            val memberBounds = groupBounds[gi]
+            ownBounds[index] != null &&
+                memberBounds.any { it != null && sameBorder(it, ownBounds[index]) } &&
+                memberBounds.all { it == null || sameBorder(it, ownBounds[index]) }
+        } ?: groups.indices.firstOrNull { gi ->
+            // A fragment whose center sits inside another fragment's proven
+            // border belongs to that balloon even if its own border could
+            // not be traced.
+            groupBounds[gi].any { b ->
+                b != null && block.box.exactCenterX() in b.left..b.right &&
+                    block.box.exactCenterY() in b.top..b.bottom
+            } && groupBounds[gi].all {
+                it == null || ownBounds[index] == null ||
+                    sameBorder(it, ownBounds[index])
+            }
+        }
+        val targetIndex = provenIndex ?: groups.indices.firstOrNull { gi ->
             val group = groups[gi]
             val union = group.fold(Rect(group[0].box)) { acc, b -> acc.union(b.box); acc }
             val gapY = maxOf(block.box.top - union.bottom, union.top - block.box.bottom)
@@ -389,13 +415,51 @@ fun fireonGroupBlocks(bitmap: Bitmap, raw: List<FireonBlock>): List<FireonBlock>
             groupBounds.add(mutableListOf(ownBounds[index]))
         }
     }
+    // Second pass: groups that ended up apart but share the same proven
+    // closed border, or whose text sits inside the other's border, are
+    // fragments of one balloon and fuse. Distinct borders stay apart.
+    var merged = true
+    while (merged && groups.size > 1) {
+        merged = false
+        outer@ for (i in groups.indices) {
+            for (j in i + 1 until groups.size) {
+                val aBounds = groupBounds[i].filterNotNull()
+                val bBounds = groupBounds[j].filterNotNull()
+                val sameProven = aBounds.any { a ->
+                    bBounds.any { b -> sameBorder(a, b) }
+                } && aBounds.all { a -> bBounds.all { b -> sameBorder(a, b) } }
+                val centerInside = groups[j].any { frag ->
+                    aBounds.any { b ->
+                        frag.box.exactCenterX() in b.left..b.right &&
+                            frag.box.exactCenterY() in b.top..b.bottom
+                    }
+                } || groups[i].any { frag ->
+                    bBounds.any { b ->
+                        frag.box.exactCenterX() in b.left..b.right &&
+                            frag.box.exactCenterY() in b.top..b.bottom
+                    }
+                }
+                val distinctProven = aBounds.isNotEmpty() && bBounds.isNotEmpty() &&
+                    !aBounds.all { a -> bBounds.all { b -> sameBorder(a, b) } }
+                if ((sameProven || centerInside) && !distinctProven) {
+                    groups[i].addAll(groups[j])
+                    groupBounds[i].addAll(groupBounds[j])
+                    groups.removeAt(j)
+                    groupBounds.removeAt(j)
+                    merged = true
+                    break@outer
+                }
+            }
+        }
+    }
     return groups.map { group ->
-        val union = group.fold(Rect(group[0].box)) { acc, b -> acc.union(b.box); acc }
+        val ordered = group.sortedWith(compareBy({ it.box.top }, { it.box.left }))
+        val union = ordered.fold(Rect(ordered[0].box)) { acc, b -> acc.union(b.box); acc }
         FireonBlock(
-            group.joinToString(" ") { it.text },
+            ordered.joinToString(" ") { it.text },
             union,
-            group.map { it.lineHeight }.average().toFloat(),
-            group.flatMap { it.lines }
+            ordered.map { it.lineHeight }.average().toFloat(),
+            ordered.flatMap { it.lines }
                 .sortedWith(compareBy({ it.top }, { it.left })),
         )
     }
@@ -413,8 +477,9 @@ fun fireonGroupBlocks(bitmap: Bitmap, raw: List<FireonBlock>): List<FireonBlock>
  */
 fun fireonMergeLinkedBubbles(bitmap: Bitmap, blocks: List<FireonBlock>): List<FireonBlock> {
     if (blocks.size < 2) return blocks
-    val bounds = blocks.map { fireonTraceBorder(bitmap, it.box).first }
-    val narration = blocks.map { fireonDetectNarrationBox(bitmap, it) != null }
+    val classifications = blocks.map { fireonClassify(bitmap, it) }
+    val bounds = classifications.map { it.bounds }
+    val kinds = classifications.map { it.kind }
     val groupSize = IntArray(blocks.size) { 1 }
     val parent = IntArray(blocks.size) { it }
     fun root(i: Int): Int {
@@ -433,13 +498,17 @@ fun fireonMergeLinkedBubbles(bitmap: Bitmap, blocks: List<FireonBlock>): List<Fi
             val minH = minOf(a.height(), b.height()).coerceAtLeast(1f)
             val minArea = minOf(a.width() * a.height(), b.width() * b.height())
                 .coerceAtLeast(1f)
-            val interrupts = overlapW > minW * 0.30f &&
-                overlapH > minH * 0.20f &&
-                overlapW * overlapH > minArea * 0.12f
+            // Strict interruption: one bubble must really eat a large
+            // piece of the other. Normal neighbouring balloons whose
+            // traced bounds merely overlap a little stay separate and are
+            // never split as a linked pair.
+            val interrupts = overlapW > minW * 0.45f &&
+                overlapH > minH * 0.30f &&
+                overlapW * overlapH > minArea * 0.22f
             // Pairwise only: a whole stacked chain must not collapse into
-            // one unlimited block through transitivity. Narration boxes
-            // never merge with anything.
-            if (interrupts && !narration[i] && !narration[j] &&
+            // one unlimited block through transitivity. Only speech
+            // balloons can be linked; narration boxes never merge.
+            if (interrupts && kinds[i] == "fala" && kinds[j] == "fala" &&
                 groupSize[root(i)] == 1 && groupSize[root(j)] == 1
             ) {
                 parent[root(j)] = root(i)
@@ -602,7 +671,9 @@ fun fireonTranslateTexts(context: Context, texts: List<String>, force: Boolean =
             "Traduza integralmente, sem omitir nenhuma linha nem parte. " +
             "Se a tradução ficar longa, encurte preservando o significado. Caixas de narração e " +
             "pensamento também são falas: traduza sempre, nunca ignore. Só responda " +
-            "[IGNORAR] para letreiro grande, logo ou efeito sonoro (onomatopeia). " +
+            "[IGNORAR] para letreiro, logo, placa de loja, título, créditos " +
+            "(autor, editor, desenhista), nome próprio sozinho ou efeito sonoro " +
+            "(onomatopeia). " +
             "Responda só as linhas numeradas, sem aspas.\n\n$numbered"
     }
     val content = try {
@@ -752,40 +823,49 @@ fun fireonDrawInspection(
     snippetPaint.color = Color.WHITE
     canvas.drawText(legendFoot, pad, ly, snippetPaint)
 
+    val classifications = blocks.map {
+        if (it.parts.size > 1) null else fireonClassify(source, it)
+    }
     blocks.forEachIndexed { i, block ->
         val translation = translations.getOrNull(i)?.trim().orEmpty()
-        val lettering = block.parts.size <= 1 && fireonIsLettering(source, block)
-        val failed = !loading && !lettering &&
-            (translation.isBlank() ||
-                translation.equals("[IGNORAR]", ignoreCase = true) ||
-                translation.equals(block.text, ignoreCase = true) ||
-                fireonNeedsRetranslation(source, block, translation))
+        val cls = classifications[i]
+        val kind0 = cls?.kind ?: "ligado"
+        val lettering = kind0 == "letreiro"
+        val untranslated = translation.isBlank() ||
+            translation.equals("[IGNORAR]", ignoreCase = true) ||
+            translation.equals(block.text, ignoreCase = true)
+        // Failure is only for real speech and narration left in English.
+        // Art and lettering staying original is an ignore, not a failure.
+        val failed = !loading && (kind0 == "fala" || kind0 == "caixa" ||
+            block.parts.size > 1) &&
+            (untranslated || fireonNeedsRetranslation(source, block, translation))
+        val ignored = !loading && !failed &&
+            (lettering || (kind0 == "arte" && untranslated))
         val (decision, color) = when {
             loading -> "carregando" to Color.rgb(117, 117, 117)
-            lettering -> "ignorado letreiro" to Color.rgb(170, 0, 255)
+            ignored -> "ignorado letreiro" to Color.rgb(170, 0, 255)
             failed -> "falhou" to Color.rgb(213, 0, 0)
             i in forced -> "retraduzido" to Color.rgb(255, 145, 0)
             block.parts.size > 1 -> "ligado traduzido" to Color.rgb(41, 121, 255)
             else -> "traduzido" to Color.rgb(0, 166, 81)
         }
-        val kind = when {
-            block.parts.size > 1 -> "ligado"
-            lettering -> "letreiro"
-            else -> fireonInspectionKind(source, block)
-        }
-        // Chain: a separate balloon stacked right against another one.
-        val chain = block.parts.size <= 1 && blocks.indices.any { j ->
-            if (j == i) return@any false
-            val other = blocks[j].box
-            val overlapX = minOf(block.box.right, other.right) -
-                maxOf(block.box.left, other.left)
-            val gapY = maxOf(
-                other.top - block.box.bottom,
-                block.box.top - other.bottom,
-            )
-            overlapX > minOf(block.box.width(), other.width()) * 0.3f &&
-                gapY in -block.lineHeight.toInt()..(block.lineHeight * 1.2f).toInt()
-        }
+        val kind = kind0
+        // Chain only for speech balloons stacked touching each other with
+        // distinct proven borders. Narration boxes and ordinary nearby
+        // balloons are not a chain.
+        val chain = kind0 == "fala" && cls?.bounds != null &&
+            blocks.indices.any { j ->
+                if (j == i) return@any false
+                val otherCls = classifications[j] ?: return@any false
+                if (otherCls.kind != "fala") return@any false
+                val a = cls?.bounds ?: return@any false
+                val b = otherCls.bounds ?: return@any false
+                val overlapX = minOf(a.right, b.right) - maxOf(a.left, b.left)
+                val gapY = maxOf(b.top - a.bottom, a.top - b.bottom)
+                overlapX > minOf(a.width(), b.width()) * 0.3f &&
+                    gapY >= -block.lineHeight * 0.25f &&
+                    gapY <= block.lineHeight * 0.45f
+            }
         val kindLabel = if (chain) "$kind/cadeia" else kind
 
         // Block outline with a translucent wash of the decision color.
@@ -883,20 +963,8 @@ fun fireonDrawInspection(
 }
 
 /** Kind of one block for the inspection label, same signals as drawing. */
-private fun fireonInspectionKind(source: Bitmap, block: FireonBlock): String {
-    if (fireonDetectNarrationBox(source, block) != null) return "caixa"
-    val sampledBg = fireonSampleBackground(source, block.box)
-    val (balloon, oval) = fireonDetectBalloon(source, block.box, sampledBg)
-    val reliable = balloon.width() <= block.box.width() * 2.2f &&
-        balloon.height() <= block.box.height() * 2.6f &&
-        balloon.left <= block.box.left && balloon.right >= block.box.right &&
-        balloon.top <= block.box.top && balloon.bottom >= block.box.bottom
-    return when {
-        reliable && oval -> "fala"
-        reliable -> "caixa"
-        else -> "arte"
-    }
-}
+private fun fireonInspectionKind(source: Bitmap, block: FireonBlock): String =
+    fireonClassify(source, block).kind
 
 /**
  * Split one translation across the original balloons of a linked pair, in
@@ -954,33 +1022,28 @@ private fun fireonDrawBlock(
             return
         }
         if (text.equals(block.text, ignoreCase = true)) return
-        // Lettering and sound effects are not speech: leave the original
-        // art untouched instead of painting giant translated text over it.
-        if (fireonIsLettering(source, block)) return
+        // One classification for drawing, inspection and verification:
+        // fala is a closed curved or rounded border around the letters,
+        // caixa is a straight border with square corners, arte has no
+        // closed border, letreiro is credits, sign, title or sound.
+        val cls = fireonClassify(source, block)
+        if (cls.kind == "letreiro") return
 
         // Original balloon limits, only as a clip so tape can never jump
         // outside the balloon over the panel, art or faces.
         val sampledBg = fireonSampleBackground(source, block.box)
-        // Narration recognition first: a square or rectangular box with a
-        // straight closed border around the text is narration and is
-        // translated whole, whatever the oval scoring below would say.
-        // Thin or colored borders and boxes hugging the panel edge were
-        // escaping the ray tracing and the oval bias, leaving whole boxes
-        // in English or half translated.
-        val narrationBounds = fireonDetectNarrationBox(source, block)
-        val (balloon, oval) = if (narrationBounds != null) {
-            narrationBounds to false
-        } else {
-            fireonDetectBalloon(source, block.box, sampledBg)
+        val narrationBounds = if (cls.kind == "caixa") cls.bounds else null
+        val (balloon, oval) = when {
+            narrationBounds != null -> narrationBounds to false
+            cls.bounds != null -> cls.bounds to cls.oval
+            else -> fireonDetectBalloon(source, block.box, sampledBg)
         }
-        val reliable = narrationBounds != null ||
+        val reliable = narrationBounds != null || cls.kind == "fala" ||
             (balloon.width() <= block.box.width() * 2.2f &&
                 balloon.height() <= block.box.height() * 2.6f &&
                 balloon.left <= block.box.left && balloon.right >= block.box.right &&
                 balloon.top <= block.box.top && balloon.bottom >= block.box.bottom)
-        // Square narration box: straight border hugging the text.
-        // Speech balloon: oval. No reliable border: text straight on art.
-        val narration = narrationBounds != null || (reliable && !oval)
+        val narration = cls.kind == "caixa"
 
         val lineBoxes = block.lines.filter { it.width() > 0 && it.height() > 0 }
             .ifEmpty { listOf(block.box) }
@@ -1071,10 +1134,15 @@ private fun fireonDrawBlock(
             )
             canvas.save()
             val clipPath = android.graphics.Path()
-            if (oval) {
-                clipPath.addOval(clipBounds, android.graphics.Path.Direction.CW)
-            } else {
-                clipPath.addRect(clipBounds, android.graphics.Path.Direction.CW)
+            when {
+                oval -> clipPath.addOval(clipBounds, android.graphics.Path.Direction.CW)
+                cls.kind == "fala" -> clipPath.addRoundRect(
+                    clipBounds,
+                    minOf(clipBounds.width(), clipBounds.height()) * 0.16f,
+                    minOf(clipBounds.width(), clipBounds.height()) * 0.16f,
+                    android.graphics.Path.Direction.CW,
+                )
+                else -> clipPath.addRect(clipBounds, android.graphics.Path.Direction.CW)
             }
             canvas.clipPath(clipPath)
             tapes.forEach { (rect, color) -> bg.color = color; canvas.drawRect(rect, bg) }
@@ -1360,6 +1428,44 @@ private fun fireonDetectNarrationBox(bitmap: Bitmap, block: FireonBlock): RectF?
     if (bounds.width() < box.width() || bounds.height() < box.height()) return null
     if (bounds.width() > box.width() * 1.75f) return null
     if (bounds.height() > box.height() + block.lineHeight * 3.2f) return null
+    // Square corners are what separate a narration box from a speech
+    // balloon with rounded corners: both have straight sides, but only
+    // the box has its border lines meeting dark at the corner point.
+    // A rounded balloon corner is empty there. Without this test almost
+    // every speech balloon was classified as a narration box.
+    fun darkAt(x: Int, y: Int): Boolean =
+        x in 0 until bitmap.width && y in 0 until bitmap.height &&
+            fireonLuminance(bitmap.getPixel(x, y)) < 175
+    fun squareCorner(cx: Int, cy: Int, dx: Int, dy: Int): Boolean {
+        val reach = minOf(12, maxOf(6, (bounds.width() / 6f).toInt()))
+        var horizontal = false
+        var vertical = false
+        for (off in -1..3) {
+            var dark = 0
+            var total = 0
+            for (i in 0..reach) {
+                total++
+                if (darkAt(cx + dx * i, cy + dy * off)) dark++
+            }
+            if (total > 0 && dark.toFloat() / total >= 0.65f) horizontal = true
+            dark = 0
+            total = 0
+            for (i in 0..reach) {
+                total++
+                if (darkAt(cx + dx * off, cy + dy * i)) dark++
+            }
+            if (total > 0 && dark.toFloat() / total >= 0.65f) vertical = true
+        }
+        return horizontal && vertical && (darkAt(cx, cy) || darkAt(cx + dx, cy + dy))
+    }
+    val corners = listOf(
+        squareCorner(bounds.left.toInt(), bounds.top.toInt(), 1, 1),
+        squareCorner(bounds.right.toInt(), bounds.top.toInt(), -1, 1),
+        squareCorner(bounds.left.toInt(), bounds.bottom.toInt(), 1, -1),
+        squareCorner(bounds.right.toInt(), bounds.bottom.toInt(), -1, -1),
+    )
+    val neededCorners = if (sides >= 4) 3 else 2
+    if (corners.count { it } < neededCorners) return null
     return bounds
 }
 
@@ -1369,13 +1475,98 @@ private fun fireonDetectNarrationBox(bitmap: Bitmap, block: FireonBlock): RectF?
  * around them. Those stay original; translating them paints giant text
  * over the art.
  */
-private fun fireonIsLettering(bitmap: Bitmap, block: FireonBlock): Boolean {
+private fun fireonIsLettering(bitmap: Bitmap, block: FireonBlock): Boolean =
+    fireonClassify(bitmap, block).kind == "letreiro"
+
+/** One classification used by drawing, inspection and verification. */
+private data class FireonClassification(
+    val kind: String,
+    val bounds: RectF?,
+    val oval: Boolean,
+)
+
+/**
+ * Fala: a closed curved or rounded border circuit around the letters.
+ * Caixa: a straight border with square corners, proven by the narration
+ * detector including its corner test. Arte: no closed border at all.
+ * Letreiro: credits, sign, title, logo or sound effect, which stay
+ * original and are never forced or marked as failed. The same signals
+ * everywhere keep visually identical balloons classified identically.
+ */
+private val fireonClassifyCache =
+    java.util.Collections.synchronizedMap(
+        java.util.WeakHashMap<FireonBlock, Pair<Int, FireonClassification>>(),
+    )
+
+private fun fireonClassify(bitmap: Bitmap, block: FireonBlock): FireonClassification {
+    val bitmapKey = System.identityHashCode(bitmap) * 31 +
+        bitmap.width * 7 + bitmap.height
+    fireonClassifyCache[block]?.let { (key, cached) ->
+        if (key == bitmapKey) return cached
+    }
+    val result = fireonClassifyUncached(bitmap, block)
+    fireonClassifyCache[block] = bitmapKey to result
+    return result
+}
+
+private fun fireonClassifyUncached(
+    bitmap: Bitmap,
+    block: FireonBlock,
+): FireonClassification {
     val pageW = bitmap.width.toFloat().coerceAtLeast(1f)
-    val hugeLetters = block.lineHeight > pageW * 0.055f
-    if (!hugeLetters) return false
-    val (traced, _) = fireonTraceBorder(bitmap, block.box)
-    // A real balloon border around it means speech, however big.
-    return traced == null
+    val text = block.text.trim()
+    val lower = text.lowercase()
+    val words = lower.split(Regex("[^\\p{L}]+")).filter { it.isNotEmpty() }
+    // Credits are lettering even inside a rectangle.
+    val creditPattern = Regex(
+        "(\\b(editor|writer|artist|letterer|colorist|colourist|penciler|" +
+            "penciller|inker|cover)\\s*:)|" +
+            "(\\b(written|art|story|script|drawn|colors|colours|letters|cover) by\\b)|" +
+            "(editor-in-chief|assistant editor|variant cover|all rights reserved|" +
+            "published by|copyright|special thanks|created by)",
+    )
+    if (creditPattern.containsMatchIn(lower)) {
+        return FireonClassification("letreiro", null, false)
+    }
+    // Title-sized letters are lettering however they are framed.
+    if (block.lineHeight > pageW * 0.065f && words.size <= 8) {
+        return FireonClassification("letreiro", null, false)
+    }
+    val narrationBounds = fireonDetectNarrationBox(bitmap, block)
+    if (narrationBounds != null) {
+        return FireonClassification("caixa", narrationBounds, false)
+    }
+    val (traced, residuals) = fireonTraceBorder(bitmap, block.box)
+    if (traced != null &&
+        traced.width() <= block.box.width() * 2.2f + 24f &&
+        traced.height() <= block.box.height() * 2.6f + 24f &&
+        traced.left <= block.box.left + 4 && traced.right >= block.box.right - 4 &&
+        traced.top <= block.box.top + 4 && traced.bottom >= block.box.bottom - 4
+    ) {
+        val (ovalRes, squareRes, _) = residuals
+        val oval = squareRes - ovalRes > 0.03f
+        return FireonClassification("fala", traced, oval)
+    }
+    // No closed border from here on: lettering or plain art text.
+    val hugeLetters = block.lineHeight > pageW * 0.045f && words.size <= 7
+    val signLike = text.contains("&") && words.size <= 5 &&
+        block.lineHeight > pageW * 0.03f
+    val soundWords = setOf(
+        "boom", "bam", "pow", "wham", "thoom", "krakoom", "argh", "ugh",
+        "oof", "thud", "crash", "smash", "bang", "whoosh", "splash",
+        "click", "clack", "buzz", "beep", "honk", "screech", "roar",
+        "growl", "hiss", "pop", "snap", "crack", "thwip", "bwip",
+        "shunk", "klang", "clang", "drip", "gasp", "hnngh", "whmmp",
+    )
+    val onomatopoeia = words.size in 1..2 && words.all { w ->
+        w in soundWords ||
+            (w.length >= 4 && w.count { it in "aeiou" }.toFloat() / w.length <= 0.25f) ||
+            Regex("(.)\\1\\1").containsMatchIn(w)
+    }
+    if (hugeLetters || signLike || onomatopoeia) {
+        return FireonClassification("letreiro", null, false)
+    }
+    return FireonClassification("arte", null, false)
 }
 
 /**
