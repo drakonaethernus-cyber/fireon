@@ -46,8 +46,16 @@ object FireonTranslatorPrefs {
     }
 }
 
-/** box = bounds of the original text itself (not the whole balloon). */
-data class FireonBlock(val text: String, val box: Rect, val lineHeight: Float)
+/**
+ * box = bounds of the original text itself (not the whole balloon).
+ * lines = tight bounds of each original line of words, where the tape goes.
+ */
+data class FireonBlock(
+    val text: String,
+    val box: Rect,
+    val lineHeight: Float,
+    val lines: List<Rect> = emptyList(),
+)
 
 private val fireonMemoryCache = LruCache<String, Bitmap>(6)
 
@@ -67,15 +75,15 @@ fun fireonCacheFile(context: Context, sourcePath: String): File {
 fun fireonTranslatedCacheFile(context: Context, path: String): File =
     fireonCacheFile(
         context,
-        path + (if (FireonTranslatorPrefs.offline(context)) "#offline" else "#online") + "#inner1linked1",
+        path + (if (FireonTranslatorPrefs.offline(context)) "#offline" else "#online") + "#tape1linked1",
     )
 
 fun fireonLoadingCacheFile(context: Context, path: String): File =
-    fireonCacheFile(context, path + "#loading#inner1linked1")
+    fireonCacheFile(context, path + "#loading#tape1linked1")
 
 /**
  * Loading version of a page: same art, every balloon with loading dots
- * inside the same inner rectangle the translation will use. Shown while
+ * on the same tape over the original lines the translation will use. Shown while
  * translation runs, then replaced by
  * the translated page. Returns null when no balloon text was found.
  */
@@ -159,8 +167,10 @@ suspend fun fireonOcr(bitmap: Bitmap): List<FireonBlock> {
                     val box = b.boundingBox ?: return@mapNotNull null
                     val text = b.text.replace("\n", " ").trim()
                     if (text.length < 2) return@mapNotNull null
-                    val lines = b.lines.size.coerceAtLeast(1)
-                    FireonBlock(text, box, box.height().toFloat() / lines)
+                    val lineBoxes = b.lines.mapNotNull { it.boundingBox }
+                        .sortedWith(compareBy({ it.top }, { it.left }))
+                    val lines = lineBoxes.size.coerceAtLeast(1)
+                    FireonBlock(text, box, box.height().toFloat() / lines, lineBoxes)
                 }
                 if (cont.isActive) cont.resume(blocks)
             }
@@ -169,13 +179,15 @@ suspend fun fireonOcr(bitmap: Bitmap): List<FireonBlock> {
     val inv = 1f / scale
     val scaled = if (scale < 1f) {
         raw.map { b ->
+            fun scaledRect(r: Rect) = Rect(
+                (r.left * inv).toInt(), (r.top * inv).toInt(),
+                (r.right * inv).toInt(), (r.bottom * inv).toInt(),
+            )
             FireonBlock(
                 b.text,
-                Rect(
-                    (b.box.left * inv).toInt(), (b.box.top * inv).toInt(),
-                    (b.box.right * inv).toInt(), (b.box.bottom * inv).toInt(),
-                ),
+                scaledRect(b.box),
                 b.lineHeight * inv,
+                b.lines.map { scaledRect(it) },
             )
         }
     } else {
@@ -209,6 +221,8 @@ fun fireonGroupBlocks(raw: List<FireonBlock>): List<FireonBlock> {
             group.joinToString(" ") { it.text },
             union,
             group.map { it.lineHeight }.average().toFloat(),
+            group.flatMap { it.lines }
+                .sortedWith(compareBy({ it.top }, { it.left })),
         )
     }
 }
@@ -260,6 +274,8 @@ fun fireonMergeLinkedBubbles(bitmap: Bitmap, blocks: List<FireonBlock>): List<Fi
             group.joinToString(" ") { it.text },
             union,
             group.map { it.lineHeight }.average().toFloat(),
+            group.flatMap { it.lines }
+                .sortedWith(compareBy({ it.top }, { it.left })),
         )
     }.sortedWith(compareBy({ it.box.top }, { it.box.left }))
 }
@@ -416,13 +432,15 @@ fun fireonTranslateTexts(context: Context, texts: List<String>): List<String> {
 }
 
 /**
- * Geometry and text sizing are separate things. No shape is drawn here:
- * the original balloon keeps its width, height, curvature, tail and black
- * border exactly as drawn. Only an inner rectangle, inside the original
- * balloon, is repainted with the balloon's own fill color to erase the
- * original letters, and the translated text adapts to that existing space
- * by rewrapping, shrinking the font and tightening line spacing. The
- * balloon never grows to fit the translation.
+ * Tape over the letters, nothing else. No shape is drawn and no big block
+ * is erased: for each original line of words, one tight rectangular tape,
+ * exactly the height and width of that line's letters, painted with the
+ * balloon's own fill color, erases just those letters. The rest of the
+ * balloon, its border, curvature and tail stay the artist's own. The
+ * Portuguese is written over the tape, adapting to the space the original
+ * lines already occupy: rewrap first, then shrink the font, then tighten
+ * line spacing. Tape never grows past the line, never leaves the balloon
+ * and never covers the panel, the art or a face.
  */
 fun fireonDrawTranslations(source: Bitmap, blocks: List<FireonBlock>, translations: List<String>): Bitmap {
     val out = source.copy(Bitmap.Config.ARGB_8888, true)
@@ -437,58 +455,41 @@ fun fireonDrawTranslations(source: Bitmap, blocks: List<FireonBlock>, translatio
         if (text.isBlank() || text.equals("[IGNORAR]", ignoreCase = true)) return@forEachIndexed
         if (text.equals(block.text, ignoreCase = true)) return@forEachIndexed
 
-        // Original balloon geometry, from the closed black border when it
-        // can be traced. Used only as a limit, never as a shape to redraw.
+        // Original balloon limits, only as a clip so tape can never jump
+        // outside the balloon over the panel, art or faces.
         val sampledBg = fireonSampleBackground(source, block.box)
         val (balloon, oval) = fireonDetectBalloon(source, block.box, sampledBg)
-        // Fill color from inside the text box itself: most pixels there are
-        // balloon fill, the letters are the minority, so the median is the
-        // balloon's own color whatever it is.
         val bgColor = fireonSampleFillInside(source, block.box)
             ?: fireonSampleInsideBorder(source, balloon) ?: sampledBg
-
-        // A detected bound far larger than the text it holds is a tracing
-        // error, not balloon geometry. It must not size anything: the
-        // inner rectangle is anchored on the original text box, which is
-        // inside the real balloon by construction.
         val reliable = balloon.width() <= block.box.width() * 2.2f &&
             balloon.height() <= block.box.height() * 2.6f &&
             balloon.left <= block.box.left && balloon.right >= block.box.right &&
             balloon.top <= block.box.top && balloon.bottom >= block.box.bottom
 
-        // Inner rectangle: covers the whole original text with a small
-        // margin, and may use a little of the balloon's empty interior,
-        // but never reaches the border and never exceeds the inscribed
-        // area of the original balloon.
-        val padX = maxOf(8f, block.box.width() * 0.06f)
-        val padY = maxOf(6f, block.box.height() * 0.08f)
-        val eraseW = block.box.width() + padX * 2
-        val eraseH = block.box.height() + padY * 2
-        val inscribedW = if (reliable) balloon.width() * if (oval) 0.72f else 0.92f else eraseW
-        val inscribedH = if (reliable) balloon.height() * if (oval) 0.72f else 0.92f else eraseH
-        val innerW = maxOf(eraseW, minOf(inscribedW, block.box.width() * 1.18f))
-        val innerH = maxOf(eraseH, minOf(inscribedH, block.box.height() * 1.25f))
-        var cx = block.box.exactCenterX()
-        var cy = block.box.exactCenterY()
-        if (reliable) {
-            // Keep the rectangle inside the original limits.
-            if (innerW <= balloon.width()) {
-                cx = cx.coerceIn(balloon.left + innerW / 2, balloon.right - innerW / 2)
-            }
-            if (innerH <= balloon.height()) {
-                cy = cy.coerceIn(balloon.top + innerH / 2, balloon.bottom - innerH / 2)
-            }
+        // One tape per original line of words, tight on the letters: the
+        // line's own height and width, plus at most 2px so no letter edge
+        // survives. Nothing taller or wider than needed.
+        val lineBoxes = block.lines.filter { it.width() > 0 && it.height() > 0 }
+            .ifEmpty { listOf(block.box) }
+        val tapes = lineBoxes.map { line ->
+            val pad = minOf(2f, line.height() * 0.04f)
+            RectF(
+                line.left - pad, line.top - pad,
+                line.right + pad, line.bottom + pad,
+            )
         }
-        val inner = RectF(cx - innerW / 2, cy - innerH / 2, cx + innerW / 2, cy + innerH / 2)
 
-        // Text adapts to the space that already exists: rewrap first, then
-        // shrink the font gradually, then tighten line spacing. The inner
-        // margin keeps letters off the border.
-        val textW = innerW * 0.94f
-        val textH = innerH * 0.94f
-        val minSize = maxOf(8f, block.lineHeight * 0.45f)
-        var size = (block.lineHeight * 1.05f).coerceIn(minSize, 90f)
-        var spacing = 1.12f
+        // The Portuguese adapts to the space the original lines occupy:
+        // widest original line and the full span of the lines. Rewrap,
+        // shrink the font gradually, tighten spacing. Never a bigger tape.
+        val textW = lineBoxes.maxOf { it.width() }.toFloat()
+        val textH = block.box.height().toFloat()
+        val cx = lineBoxes.sumOf { it.exactCenterX().toDouble() * it.width() } /
+            lineBoxes.sumOf { it.width() }.coerceAtLeast(1)
+        val cy = block.box.exactCenterY()
+        val minSize = maxOf(8f, block.lineHeight * 0.38f)
+        var size = block.lineHeight.coerceIn(minSize, 90f)
+        var spacing = 1.08f
         var lines: List<String>
         while (true) {
             tp.textSize = size
@@ -498,20 +499,9 @@ fun fireonDrawTranslations(source: Bitmap, blocks: List<FireonBlock>, translatio
             if (neededH <= textH && widest <= textW) break
             when {
                 size > minSize -> size = maxOf(minSize, size - 1.5f)
-                spacing > 0.98f -> spacing -= 0.04f
+                spacing > 0.95f -> spacing -= 0.04f
                 else -> break
             }
-        }
-        // Short translation in a roomy balloon may grow a little, only
-        // while it still fits the same inner rectangle.
-        while (size < block.lineHeight * 1.3f) {
-            val trial = size + 2f
-            tp.textSize = trial
-            val trialLines = wrapText(text, tp, textW)
-            val widest = trialLines.maxOfOrNull { tp.measureText(it) } ?: 0f
-            if (trialLines.size * trial * spacing > textH || widest > textW) break
-            size = trial
-            lines = trialLines
         }
         tp.textSize = size
 
@@ -520,11 +510,8 @@ fun fireonDrawTranslations(source: Bitmap, blocks: List<FireonBlock>, translatio
             0.114 * Color.blue(bgColor)) / 255.0
         tp.color = if (luminance < 0.45) Color.WHITE else Color.BLACK
 
-        // Erase only the core. When the original limits are reliable the
-        // erase is clipped to the balloon interior, inset from the black
-        // border, so not even a corner of the rectangle can jump outside
-        // the balloon over art or faces. The border, curvature and tail
-        // that stay visible are the artist's own.
+        // Paint only the tapes, clipped to the balloon interior when its
+        // limits are reliable, inset from the black border.
         if (reliable) {
             val inset = maxOf(2f, minOf(balloon.width(), balloon.height()) * 0.015f)
             val clipBounds = RectF(
@@ -539,16 +526,16 @@ fun fireonDrawTranslations(source: Bitmap, blocks: List<FireonBlock>, translatio
                 clipPath.addRect(clipBounds, android.graphics.Path.Direction.CW)
             }
             canvas.clipPath(clipPath)
-            canvas.drawRect(inner, bg)
+            tapes.forEach { canvas.drawRect(it, bg) }
             canvas.restore()
         } else {
-            canvas.drawRect(inner, bg)
+            tapes.forEach { canvas.drawRect(it, bg) }
         }
 
         val lineH = size * spacing
         var y = cy - (lines.size - 1) * lineH / 2 + size * 0.35f
         for (line in lines) {
-            canvas.drawText(line, cx, y, tp)
+            canvas.drawText(line, cx.toFloat(), y, tp)
             y += lineH
         }
     }
