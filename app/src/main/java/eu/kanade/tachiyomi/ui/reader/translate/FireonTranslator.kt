@@ -67,16 +67,16 @@ fun fireonCacheFile(context: Context, sourcePath: String): File {
 fun fireonTranslatedCacheFile(context: Context, path: String): File =
     fireonCacheFile(
         context,
-        path + (if (FireonTranslatorPrefs.offline(context)) "#offline" else "#online") + "#shape3linked1",
+        path + (if (FireonTranslatorPrefs.offline(context)) "#offline" else "#online") + "#inner1linked1",
     )
 
 fun fireonLoadingCacheFile(context: Context, path: String): File =
-    fireonCacheFile(context, path + "#loading#shape3linked1")
+    fireonCacheFile(context, path + "#loading#inner1linked1")
 
 /**
- * Loading version of a page: same art, every balloon covered in its own
- * shape (round or square, from the closed black border) with loading dots
- * where the speech will go. Shown while translation runs, then replaced by
+ * Loading version of a page: same art, every balloon with loading dots
+ * inside the same inner rectangle the translation will use. Shown while
+ * translation runs, then replaced by
  * the translated page. Returns null when no balloon text was found.
  */
 suspend fun fireonLoadingPage(context: Context, path: String): File? =
@@ -415,6 +415,15 @@ fun fireonTranslateTexts(context: Context, texts: List<String>): List<String> {
     return result
 }
 
+/**
+ * Geometry and text sizing are separate things. No shape is drawn here:
+ * the original balloon keeps its width, height, curvature, tail and black
+ * border exactly as drawn. Only an inner rectangle, inside the original
+ * balloon, is repainted with the balloon's own fill color to erase the
+ * original letters, and the translated text adapts to that existing space
+ * by rewrapping, shrinking the font and tightening line spacing. The
+ * balloon never grows to fit the translation.
+ */
 fun fireonDrawTranslations(source: Bitmap, blocks: List<FireonBlock>, translations: List<String>): Bitmap {
     val out = source.copy(Bitmap.Config.ARGB_8888, true)
     val canvas = Canvas(out)
@@ -428,37 +437,79 @@ fun fireonDrawTranslations(source: Bitmap, blocks: List<FireonBlock>, translatio
         if (text.isBlank() || text.equals("[IGNORAR]", ignoreCase = true)) return@forEachIndexed
         if (text.equals(block.text, ignoreCase = true)) return@forEachIndexed
 
+        // Original balloon geometry, from the closed black border when it
+        // can be traced. Used only as a limit, never as a shape to redraw.
         val sampledBg = fireonSampleBackground(source, block.box)
-        val (preBalloon, _) = fireonDetectBalloon(source, block.box, sampledBg)
-        val bgColor = fireonSampleInsideBorder(source, preBalloon) ?: sampledBg
-        // Detect the actual balloon around the text and its shape, so a round
-        // balloon gets an oval cover and a square narration box gets a
-        // rectangular cover, instead of a rectangle over everything.
-        val (balloon, oval) = fireonDetectBalloon(source, block.box, bgColor)
-        // balloon bounds come from the traced black border when found.
-        val cx = balloon.centerX()
-        val cy = balloon.centerY()
-        // Usable area for text: inscribed rectangle for an oval, almost the
-        // whole box for a rectangle.
-        val innerW = balloon.width() * if (oval) 0.74f else 0.92f
-        val innerH = balloon.height() * if (oval) 0.78f else 0.92f
+        val (balloon, oval) = fireonDetectBalloon(source, block.box, sampledBg)
+        // Fill color from inside the text box itself: most pixels there are
+        // balloon fill, the letters are the minority, so the median is the
+        // balloon's own color whatever it is.
+        val bgColor = fireonSampleFillInside(source, block.box)
+            ?: fireonSampleInsideBorder(source, balloon) ?: sampledBg
 
-        var size = (block.lineHeight * 1.05f).coerceIn(12f, 90f)
+        // A detected bound far larger than the text it holds is a tracing
+        // error, not balloon geometry. It must not size anything: the
+        // inner rectangle is anchored on the original text box, which is
+        // inside the real balloon by construction.
+        val reliable = balloon.width() <= block.box.width() * 2.2f &&
+            balloon.height() <= block.box.height() * 2.6f &&
+            balloon.left <= block.box.left && balloon.right >= block.box.right &&
+            balloon.top <= block.box.top && balloon.bottom >= block.box.bottom
+
+        // Inner rectangle: covers the whole original text with a small
+        // margin, and may use a little of the balloon's empty interior,
+        // but never reaches the border and never exceeds the inscribed
+        // area of the original balloon.
+        val padX = maxOf(8f, block.box.width() * 0.06f)
+        val padY = maxOf(6f, block.box.height() * 0.08f)
+        val eraseW = block.box.width() + padX * 2
+        val eraseH = block.box.height() + padY * 2
+        val inscribedW = if (reliable) balloon.width() * if (oval) 0.72f else 0.92f else eraseW
+        val inscribedH = if (reliable) balloon.height() * if (oval) 0.72f else 0.92f else eraseH
+        val innerW = maxOf(eraseW, minOf(inscribedW, block.box.width() * 1.18f))
+        val innerH = maxOf(eraseH, minOf(inscribedH, block.box.height() * 1.25f))
+        var cx = block.box.exactCenterX()
+        var cy = block.box.exactCenterY()
+        if (reliable) {
+            // Keep the rectangle inside the original limits.
+            if (innerW <= balloon.width()) {
+                cx = cx.coerceIn(balloon.left + innerW / 2, balloon.right - innerW / 2)
+            }
+            if (innerH <= balloon.height()) {
+                cy = cy.coerceIn(balloon.top + innerH / 2, balloon.bottom - innerH / 2)
+            }
+        }
+        val inner = RectF(cx - innerW / 2, cy - innerH / 2, cx + innerW / 2, cy + innerH / 2)
+
+        // Text adapts to the space that already exists: rewrap first, then
+        // shrink the font gradually, then tighten line spacing. The inner
+        // margin keeps letters off the border.
+        val textW = innerW * 0.94f
+        val textH = innerH * 0.94f
+        val minSize = maxOf(8f, block.lineHeight * 0.45f)
+        var size = (block.lineHeight * 1.05f).coerceIn(minSize, 90f)
+        var spacing = 1.12f
         var lines: List<String>
         while (true) {
             tp.textSize = size
-            lines = wrapText(text, tp, innerW)
-            val neededH = lines.size * size * 1.12f
+            lines = wrapText(text, tp, textW)
+            val neededH = lines.size * size * spacing
             val widest = lines.maxOfOrNull { tp.measureText(it) } ?: 0f
-            if ((neededH <= innerH && widest <= innerW) || size <= 10f) break
-            size -= 1.5f
+            if (neededH <= textH && widest <= textW) break
+            when {
+                size > minSize -> size = maxOf(minSize, size - 1.5f)
+                spacing > 0.98f -> spacing -= 0.04f
+                else -> break
+            }
         }
-        while (size < block.lineHeight * 1.5f) {
+        // Short translation in a roomy balloon may grow a little, only
+        // while it still fits the same inner rectangle.
+        while (size < block.lineHeight * 1.3f) {
             val trial = size + 2f
             tp.textSize = trial
-            val trialLines = wrapText(text, tp, innerW)
+            val trialLines = wrapText(text, tp, textW)
             val widest = trialLines.maxOfOrNull { tp.measureText(it) } ?: 0f
-            if (trialLines.size * trial * 1.12f > innerH || widest > innerW) break
+            if (trialLines.size * trial * spacing > textH || widest > textW) break
             size = trial
             lines = trialLines
         }
@@ -468,21 +519,33 @@ fun fireonDrawTranslations(source: Bitmap, blocks: List<FireonBlock>, translatio
         val luminance = (0.299 * Color.red(bgColor) + 0.587 * Color.green(bgColor) +
             0.114 * Color.blue(bgColor)) / 255.0
         tp.color = if (luminance < 0.45) Color.WHITE else Color.BLACK
-        if (oval) {
-            // Slightly larger than the detected bounds so no original letter
-            // peeks out at the edges of the ellipse.
-            val growX = balloon.width() * 0.04f
-            val growY = balloon.height() * 0.04f
-            canvas.drawOval(
-                RectF(balloon.left - growX, balloon.top - growY, balloon.right + growX, balloon.bottom + growY),
-                bg,
+
+        // Erase only the core. When the original limits are reliable the
+        // erase is clipped to the balloon interior, inset from the black
+        // border, so not even a corner of the rectangle can jump outside
+        // the balloon over art or faces. The border, curvature and tail
+        // that stay visible are the artist's own.
+        if (reliable) {
+            val inset = maxOf(2f, minOf(balloon.width(), balloon.height()) * 0.015f)
+            val clipBounds = RectF(
+                balloon.left + inset, balloon.top + inset,
+                balloon.right - inset, balloon.bottom - inset,
             )
+            canvas.save()
+            val clipPath = android.graphics.Path()
+            if (oval) {
+                clipPath.addOval(clipBounds, android.graphics.Path.Direction.CW)
+            } else {
+                clipPath.addRect(clipBounds, android.graphics.Path.Direction.CW)
+            }
+            canvas.clipPath(clipPath)
+            canvas.drawRect(inner, bg)
+            canvas.restore()
         } else {
-            val radius = minOf(balloon.width(), balloon.height()) * 0.06f
-            canvas.drawRoundRect(balloon, radius, radius, bg)
+            canvas.drawRect(inner, bg)
         }
 
-        val lineH = size * 1.12f
+        val lineH = size * spacing
         var y = cy - (lines.size - 1) * lineH / 2 + size * 0.35f
         for (line in lines) {
             canvas.drawText(line, cx, y, tp)
@@ -490,6 +553,30 @@ fun fireonDrawTranslations(source: Bitmap, blocks: List<FireonBlock>, translatio
         }
     }
     return out
+}
+
+/** Median color inside the text box: the balloon fill, letters aside. */
+private fun fireonSampleFillInside(bitmap: Bitmap, box: Rect): Int? {
+    val samples = mutableListOf<Int>()
+    val stepX = maxOf(2, box.width() / 24)
+    val stepY = maxOf(2, box.height() / 24)
+    var y = box.top.coerceAtLeast(0)
+    val yEnd = box.bottom.coerceAtMost(bitmap.height - 1)
+    val xStart = box.left.coerceAtLeast(0)
+    val xEnd = box.right.coerceAtMost(bitmap.width - 1)
+    while (y <= yEnd) {
+        var x = xStart
+        while (x <= xEnd) {
+            samples.add(bitmap.getPixel(x, y))
+            x += stepX
+        }
+        y += stepY
+    }
+    if (samples.isEmpty()) return null
+    val r = samples.map { Color.red(it) }.sorted()[samples.size / 2]
+    val g = samples.map { Color.green(it) }.sorted()[samples.size / 2]
+    val b = samples.map { Color.blue(it) }.sorted()[samples.size / 2]
+    return Color.rgb(r, g, b)
 }
 
 private fun fireonIsBalloonPixel(color: Int, bgColor: Int): Boolean {
@@ -986,4 +1073,4 @@ fun fireonSampleBackground(bitmap: Bitmap, box: Rect): Int {
     return Color.rgb(r, g, b)
 }
 
-// Balloon shape detection: oval for round balloons, rectangle for square boxes.
+// Balloon geometry detection: original limits only, no shape is redrawn.
