@@ -67,11 +67,11 @@ fun fireonCacheFile(context: Context, sourcePath: String): File {
 fun fireonTranslatedCacheFile(context: Context, path: String): File =
     fireonCacheFile(
         context,
-        path + (if (FireonTranslatorPrefs.offline(context)) "#offline" else "#online") + "#shape5",
+        path + (if (FireonTranslatorPrefs.offline(context)) "#offline" else "#online") + "#shape6",
     )
 
 fun fireonLoadingCacheFile(context: Context, path: String): File =
-    fireonCacheFile(context, path + "#loading#shape5")
+    fireonCacheFile(context, path + "#loading#shape6")
 
 /**
  * Loading version of a page: same art, every balloon covered in its own
@@ -606,7 +606,15 @@ private fun fireonFloodBalloon(source: Bitmap, box: Rect): FireonBalloon {
     val regionH = (maxY - minY + 1).toFloat()
     // Leak checks: region must contain the text, stay within caps and not
     // run to the window edge, which would mean it escaped the balloon.
-    if (count < 60 || touchesWindowEdge) return fallback()
+    // Balloon cut by the panel or page edge: the black circuit does not
+    // close inside the image, and the fill legitimately runs to the
+    // edge. Accept it when the region still contains the text and stays
+    // within caps; the panel border line itself stops the fill, and the
+    // mask paints only the visible portion. A leak into artwork would
+    // blow past the caps or the area ratio below.
+    val boxArea = box.width().toFloat() * box.height()
+    if (count < 60) return fallback()
+    if (touchesWindowEdge && count > boxArea * 7f) return fallback()
     if (minX > box.left + 4 || maxX < box.right - 4 ||
         minY > box.top + 4 || maxY < box.bottom - 4
     ) return fallback()
