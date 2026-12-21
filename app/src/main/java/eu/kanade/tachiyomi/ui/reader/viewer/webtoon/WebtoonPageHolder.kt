@@ -383,9 +383,16 @@ class WebtoonPageHolder(
 
         val currentPage = page ?: return
         // Fireon: translated image rendered by the webtoon reader itself,
-        // continuous scroll and zoom stay native.
-        val streamFn = fireonTranslatedStream(frame.context, currentPage)
-            ?: currentPage.stream ?: run {
+        // continuous scroll and zoom stay native. A page not translated yet
+        // shows loading balloons, never a black screen, and refreshPages
+        // swaps in the Portuguese when it is ready.
+        if (FireonTranslationMode.enabled) {
+            progressContainer.isVisible = true
+            progressIndicator.show()
+        }
+        val streamFn = fireonTranslatedStream(frame.context, currentPage) {
+            viewer.refreshPages()
+        } ?: currentPage.stream ?: run {
             markDecodeError()
             return
         }

@@ -51,11 +51,49 @@ data class FireonBlock(val text: String, val box: Rect, val lineHeight: Float)
 
 private val fireonMemoryCache = LruCache<String, Bitmap>(6)
 
+/** OCR blocks per page path, shared by the loading page and the translation. */
+private val fireonBlockCache = LruCache<String, List<FireonBlock>>(8)
+
 fun fireonCacheFile(context: Context, sourcePath: String): File {
     val dir = File(context.cacheDir, "fireon_translated").apply { mkdirs() }
     val hash = sourcePath.hashCode().toString(16) + "_" + File(sourcePath).length()
     return File(dir, "translated_$hash.jpg")
 }
+
+/**
+ * The one translated-page cache file, used by every caller. The shape
+ * suffix invalidates pages cached by older balloon-shape detection.
+ */
+fun fireonTranslatedCacheFile(context: Context, path: String): File =
+    fireonCacheFile(
+        context,
+        path + (if (FireonTranslatorPrefs.offline(context)) "#offline" else "#online") + "#shape3",
+    )
+
+fun fireonLoadingCacheFile(context: Context, path: String): File =
+    fireonCacheFile(context, path + "#loading#shape3")
+
+/**
+ * Loading version of a page: same art, every balloon covered in its own
+ * shape (round or square, from the closed black border) with loading dots
+ * where the speech will go. Shown while translation runs, then replaced by
+ * the translated page. Returns null when no balloon text was found.
+ */
+suspend fun fireonLoadingPage(context: Context, path: String): File? =
+    withContext(Dispatchers.IO) {
+        val cache = fireonLoadingCacheFile(context, path)
+        if (cache.exists() && cache.length() > 0L) return@withContext cache
+        val src = BitmapFactory.decodeFile(path) ?: return@withContext null
+        val blocks = fireonBlockCache.get(path) ?: fireonOcr(src).also {
+            fireonBlockCache.put(path, it)
+        }
+        if (blocks.isEmpty()) return@withContext null
+        val drawn = fireonDrawTranslations(src, blocks, blocks.map { "•••" })
+        runCatching {
+            FileOutputStream(cache).use { drawn.compress(Bitmap.CompressFormat.JPEG, 88, it) }
+        }
+        cache.takeIf { it.exists() && it.length() > 0L }
+    }
 
 /**
  * Full fast pipeline for one page. Returns original to translated.
@@ -67,7 +105,7 @@ suspend fun fireonTranslatePage(
     path: String,
     onStage: (String) -> Unit = {},
 ): Pair<Bitmap, Bitmap> = withContext(Dispatchers.IO) {
-    val cache = fireonCacheFile(context, path + if (FireonTranslatorPrefs.offline(context)) "#offline" else "#online" + "#shape2")
+    val cache = fireonTranslatedCacheFile(context, path)
     val key = cache.absolutePath
     val src = BitmapFactory.decodeFile(path)
         ?: throw IllegalStateException("Não consegui abrir a imagem da página")
@@ -79,7 +117,9 @@ suspend fun fireonTranslatePage(
         }
     }
     onStage("Lendo os balões...")
-    val blocks = fireonOcr(src)
+    val blocks = fireonBlockCache.get(path) ?: fireonOcr(src).also {
+        fireonBlockCache.put(path, it)
+    }
     if (blocks.isEmpty()) throw IllegalStateException("Nenhum texto encontrado nesta página")
     onStage("Traduzindo ${blocks.size} balões...")
     val translations = if (FireonTranslatorPrefs.offline(context)) {

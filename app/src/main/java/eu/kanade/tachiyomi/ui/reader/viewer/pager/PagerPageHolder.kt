@@ -205,8 +205,15 @@ class PagerPageHolder(
         progressIndicator?.setProgress(0)
 
         // Fireon: when translation mode is on, the reader itself renders the
-        // translated page image; zoom and page turns stay native.
-        val streamFn = fireonTranslatedStream(context, page) ?: page.stream ?: run {
+        // translated page image; zoom and page turns stay native. A page not
+        // translated yet shows loading balloons, never a black screen, and
+        // refreshPages swaps in the Portuguese when it is ready.
+        if (FireonTranslationMode.enabled) {
+            initProgressIndicator()
+            progressIndicator?.show()
+        }
+        val streamFn = fireonTranslatedStream(context, page) { viewer.refreshPages() }
+            ?: page.stream ?: run {
             markDecodeError()
             return
         }
