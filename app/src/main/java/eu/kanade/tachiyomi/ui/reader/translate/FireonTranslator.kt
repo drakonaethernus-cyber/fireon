@@ -432,7 +432,7 @@ fun fireonTranslateTexts(context: Context, texts: List<String>): List<String> {
 }
 
 /**
- * Tape over the letters, nothing else. No shape is drawn and no big block
+ * Tape over the letters, nothing else. Retry build after Maven 429. No shape is drawn and no big block
  * is erased: for each original line of words, one tight rectangular tape,
  * exactly the height and width of that line's letters, painted with the
  * balloon's own fill color, erases just those letters. The rest of the
