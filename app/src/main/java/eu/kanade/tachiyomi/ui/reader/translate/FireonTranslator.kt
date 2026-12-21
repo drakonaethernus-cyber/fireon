@@ -78,11 +78,11 @@ fun fireonCacheFile(context: Context, sourcePath: String): File {
 fun fireonTranslatedCacheFile(context: Context, path: String): File =
     fireonCacheFile(
         context,
-        path + (if (FireonTranslatorPrefs.offline(context)) "#offline" else "#online") + "#tape2center1linked1",
+        path + (if (FireonTranslatorPrefs.offline(context)) "#offline" else "#online") + "#tape3box1linked1",
     )
 
 fun fireonLoadingCacheFile(context: Context, path: String): File =
-    fireonCacheFile(context, path + "#loading#tape2center1linked1")
+    fireonCacheFile(context, path + "#loading#tape3box1linked1")
 
 /**
  * Loading version of a page: same art, every balloon with loading dots
@@ -133,11 +133,46 @@ suspend fun fireonTranslatePage(
     }
     if (blocks.isEmpty()) throw IllegalStateException("Nenhum texto encontrado nesta página")
     onStage("Traduzindo ${blocks.size} balões...")
-    val translations = if (FireonTranslatorPrefs.offline(context)) {
+    val firstPass = if (FireonTranslatorPrefs.offline(context)) {
         onStage("Traduzindo no aparelho...")
         fireonTranslateOffline(blocks.map { it.text })
     } else {
         fireonTranslateTexts(context, blocks.map { it.text })
+    }
+    // Spatial verification before delivering the page: no ordinary text
+    // block may be left in English or half in English. Identical narration
+    // boxes were having different fates because the AI sometimes answered
+    // [IGNORAR], omitted a numbered line (which defaulted to the original
+    // text) or returned a fragment mostly untranslated, and the drawing
+    // then gave up on that block. Any such block that is not proven
+    // lettering/logo/signage is retranslated once, forced, as the single
+    // spatial unit it is. Classification failure never leaves English:
+    // the fallback is translating with tight tape over the letters.
+    val translations = firstPass.toMutableList()
+    val leftover = blocks.indices.filter { i ->
+        fireonNeedsRetranslation(src, blocks[i], translations.getOrNull(i).orEmpty())
+    }
+    if (leftover.isNotEmpty()) {
+        onStage("Completando ${leftover.size} balões...")
+        val retryTexts = leftover.map { blocks[it].text }
+        val retry = runCatching {
+            if (FireonTranslatorPrefs.offline(context)) {
+                fireonTranslateOffline(retryTexts)
+            } else {
+                fireonTranslateTexts(context, retryTexts, force = true)
+            }
+        }.getOrNull()
+        if (retry != null) {
+            leftover.forEachIndexed { k, i ->
+                val candidate = retry.getOrNull(k)?.trim().orEmpty()
+                if (candidate.isNotBlank() &&
+                    !candidate.equals("[IGNORAR]", ignoreCase = true) &&
+                    !candidate.equals(blocks[i].text, ignoreCase = true)
+                ) {
+                    translations[i] = candidate
+                }
+            }
+        }
     }
     onStage("Desenhando nos balões...")
     val drawn = fireonDrawTranslations(src, blocks, translations)
@@ -146,6 +181,40 @@ suspend fun fireonTranslatePage(
     }
     fireonMemoryCache.put(key, drawn)
     src to drawn
+}
+
+/**
+ * A block still needs translation when its result is blank, marked
+ * ignorable, identical to the original, or still mostly the original
+ * words (half-translated fragment). Proven lettering, logos and sound
+ * effects are the only text allowed to stay original.
+ */
+private fun fireonNeedsRetranslation(
+    bitmap: Bitmap,
+    block: FireonBlock,
+    translation: String,
+): Boolean {
+    if (block.parts.size > 1) {
+        // Linked pair is checked as its parts would be drawn.
+        return block.parts.any { fireonNeedsRetranslation(bitmap, it, translation) } &&
+            (translation.isBlank() || translation.equals("[IGNORAR]", ignoreCase = true) ||
+                translation.equals(block.text, ignoreCase = true))
+    }
+    if (block.text.count { it.isLetter() } < 3) return false
+    if (fireonIsLettering(bitmap, block)) return false
+    val t = translation.trim()
+    if (t.isBlank() || t.equals("[IGNORAR]", ignoreCase = true)) return true
+    if (t.equals(block.text, ignoreCase = true)) return true
+    // Half in English: most of the original content words survived.
+    val originalWords = block.text.lowercase()
+        .split(Regex("[^\\p{L}]+")).filter { it.length >= 4 }
+    if (originalWords.size >= 3) {
+        val translatedWords = t.lowercase()
+            .split(Regex("[^\\p{L}]+")).toSet()
+        val survived = originalWords.count { it in translatedWords }
+        if (survived.toFloat() / originalWords.size >= 0.55f) return true
+    }
+    return false
 }
 
 suspend fun fireonOcr(bitmap: Bitmap): List<FireonBlock> {
@@ -214,7 +283,10 @@ fun fireonGroupBlocks(bitmap: Bitmap, raw: List<FireonBlock>): List<FireonBlock>
     // into one union was painting gray tape across the whole chain. Split
     // OCR pieces of the same balloon trace near-identical bounds and still
     // merge. Linked interrupting bubbles merge later, keeping their parts.
-    val ownBounds = sorted.map { fireonOwnBounds(bitmap, it) }
+    val narrationBounds = sorted.map { fireonDetectNarrationBox(bitmap, it) }
+    val ownBounds = sorted.mapIndexed { i, it ->
+        narrationBounds[i] ?: fireonTraceBorder(bitmap, it.box).first
+    }
     fun sameBorder(a: RectF?, b: RectF?): Boolean {
         if (a == null || b == null) return true
         val centerDist = kotlin.math.hypot(
@@ -263,7 +335,19 @@ fun fireonGroupBlocks(bitmap: Bitmap, raw: List<FireonBlock>): List<FireonBlock>
             val gapY = maxOf(block.box.top - union.bottom, union.top - block.box.bottom)
             val overlapX = minOf(block.box.right, union.right) - maxOf(block.box.left, union.left)
             val minWidth = minOf(block.box.width(), union.width()).coerceAtLeast(1)
-            gapY <= block.lineHeight * 0.7f && overlapX > minWidth * 0.4f &&
+            // A narration box is one spatial unit: OCR fragments inside
+            // the same proven box always merge, whatever the line gap, so
+            // the box translates whole and never half in English. Stacked
+            // fragments of one box also get a wider gap allowance; a dark
+            // border between blocks (chain balloons, separate boxes)
+            // still keeps them apart below.
+            ((gapY <= block.lineHeight * 1.05f && overlapX > minWidth * 0.4f) ||
+                (gapY <= block.lineHeight * 2.2f && group.indices.any { mi ->
+                    val memberIndex = sorted.indexOf(group[mi])
+                    narrationBounds[memberIndex] != null &&
+                        narrationBounds[index] != null &&
+                        sameBorder(narrationBounds[memberIndex], narrationBounds[index])
+                })) &&
                 group.indices.all { mi ->
                     val memberBounds = groupBounds[gi][mi]
                     val provenSame = memberBounds != null &&
@@ -479,18 +563,26 @@ suspend fun fireonTranslateOffline(texts: List<String>): List<String> =
             }
     }
 
-fun fireonTranslateTexts(context: Context, texts: List<String>): List<String> {
+fun fireonTranslateTexts(context: Context, texts: List<String>, force: Boolean = false): List<String> {
     val key = FireonTranslatorPrefs.apiKey(context)
     require(key.isNotBlank()) { "Configure a chave de API em Configurações > AI translator" }
     val base = FireonTranslatorPrefs.baseUrl(context).trimEnd('/')
     val model = FireonTranslatorPrefs.model(context)
     val numbered = texts.mapIndexed { i, t -> "${i + 1}. $t" }.joinToString("\n")
-    val prompt = "Traduza cada fala numerada de HQ para português brasileiro natural e o mais " +
-        "curto possível, para caber no mesmo balão sem crescer, mantendo tom e nomes. " +
-        "Se a tradução ficar longa, encurte preservando o significado. Caixas de narração e " +
-        "pensamento também são falas: traduza sempre, nunca ignore. Se for letreiro, placa, " +
-        "logo, título ou efeito sonoro (onomatopeia), responda só [IGNORAR]. " +
-        "Responda só as linhas numeradas, sem aspas.\n\n$numbered"
+    val prompt = if (force) {
+        "Os itens numerados abaixo são falas ou caixas de narração de HQ, nunca " +
+            "letreiro. Traduza TODOS integralmente para português brasileiro natural e " +
+            "curto, sem omitir nenhuma linha nem parte, nunca responda [IGNORAR] e " +
+            "nunca repita o inglês. Responda só as linhas numeradas, sem aspas.\n\n$numbered"
+    } else {
+        "Traduza cada fala numerada de HQ para português brasileiro natural e o mais " +
+            "curto possível, para caber no mesmo balão sem crescer, mantendo tom e nomes. " +
+            "Traduza integralmente, sem omitir nenhuma linha nem parte. " +
+            "Se a tradução ficar longa, encurte preservando o significado. Caixas de narração e " +
+            "pensamento também são falas: traduza sempre, nunca ignore. Só responda " +
+            "[IGNORAR] para letreiro grande, logo ou efeito sonoro (onomatopeia). " +
+            "Responda só as linhas numeradas, sem aspas.\n\n$numbered"
+    }
     val content = try {
         fireonChatWithRetry(base, key, model, prompt)
     } catch (e: FireonApiException) {
@@ -505,10 +597,22 @@ fun fireonTranslateTexts(context: Context, texts: List<String>): List<String> {
     }
     val lines = content.lines().map { it.trim() }.filter { it.isNotEmpty() }
     val result = MutableList(texts.size) { texts[it] }
+    var lastIdx = -1
     for (line in lines) {
-        val m = Regex("^(\\d+)[.)\\-:]\\s*(.*)$").find(line) ?: continue
+        val m = Regex("^(\\d+)[.)\\-:]\\s*(.*)$").find(line)
+        if (m == null) {
+            // Wrapped continuation of the previous numbered translation:
+            // keep it instead of dropping half the balloon.
+            if (lastIdx in result.indices && result[lastIdx] != texts[lastIdx]) {
+                result[lastIdx] = result[lastIdx] + " " + line
+            }
+            continue
+        }
         val idx = m.groupValues[1].toIntOrNull()?.minus(1) ?: continue
-        if (idx in result.indices && m.groupValues[2].isNotBlank()) result[idx] = m.groupValues[2]
+        if (idx in result.indices && m.groupValues[2].isNotBlank()) {
+            result[idx] = m.groupValues[2]
+            lastIdx = idx
+        }
     }
     return result
 }
@@ -636,8 +740,15 @@ private fun fireonDrawBlock(
         // the background right around that line's letters.
         val tapes: List<Pair<RectF, Int>> = lineBoxes.map { line ->
             val color = if (reliable) {
-                fireonSampleFillInside(source, block.box)
-                    ?: fireonSampleInsideBorder(source, balloon) ?: sampledBg
+                // The balloon fill is the light interior. Sampling the text
+                // box alone could return beige artwork when the box reaches
+                // past the balloon, painting a beige patch under it; take
+                // the lightest proven interior candidate instead.
+                listOfNotNull(
+                    fireonSampleFillInside(source, block.box),
+                    fireonSampleInsideBorder(source, balloon),
+                    sampledBg,
+                ).maxByOrNull { fireonLuminance(it) } ?: sampledBg
             } else {
                 fireonSampleAroundLine(source, line)
             }
@@ -759,7 +870,25 @@ private fun fireonTapeRect(
     } else {
         RectF(line.left - padX, line.top - padY, line.right + padX, line.bottom + padY)
     }
-    if (!reliable) return rect
+    if (!reliable) {
+        // Even without a proven interior, tape never spills past sane
+        // balloon bounds that contain the line: that spill was the beige
+        // patch left hanging under the last balloon of a chain.
+        val sane = balloon.width() <= line.width() * 2.6f + 40f &&
+            balloon.height() <= line.height() * 6f + 40f &&
+            balloon.left <= line.left && balloon.right >= line.right &&
+            balloon.top <= line.top && balloon.bottom >= line.bottom
+        if (sane) {
+            val contained = RectF(rect)
+            if (contained.intersect(
+                    RectF(balloon.left + 2f, balloon.top + 2f, balloon.right - 2f, balloon.bottom - 2f),
+                )
+            ) {
+                return contained
+            }
+        }
+        return rect
+    }
 
     val inset = maxOf(4f, minOf(balloon.width(), balloon.height()) * 0.04f)
     val interior = RectF(
@@ -770,9 +899,11 @@ private fun fireonTapeRect(
 
     // Search just around the line for letter pixels: anything that
     // contrasts with the fill, light antialiasing included.
+    // Search band hugs the line itself. A taller band reached artwork
+    // below the balloon and stretched the tape into a patch under it.
     val search = RectF(
-        line.left - maxOf(8f, h * 0.65f), line.top - maxOf(5f, h * 0.50f),
-        line.right + maxOf(8f, h * 0.65f), line.bottom + maxOf(5f, h * 0.50f),
+        line.left - maxOf(6f, h * 0.45f), line.top - maxOf(4f, h * 0.32f),
+        line.right + maxOf(6f, h * 0.45f), line.bottom + maxOf(4f, h * 0.32f),
     )
     if (!search.intersect(interior)) return rect
     val fr = Color.red(fill)
@@ -807,7 +938,13 @@ private fun fireonTapeRect(
             val dr = Color.red(px) - fr
             val dg = Color.green(px) - fg
             val db = Color.blue(px) - fb
-            if (dr * dr + dg * dg + db * db > 45 * 45) {
+            // Letter pixels only: dark letters on light fill, or light
+            // letters on dark fill. Mere contrast also matched beige
+            // artwork and stretched the tape over it.
+            val fillLum = fireonLuminance(fill)
+            val pxLum = fireonLuminance(px)
+            val letterLike = if (fillLum >= 128) pxLum < fillLum - 55 else pxLum > fillLum + 55
+            if (letterLike && dr * dr + dg * dg + db * db > 55 * 55) {
                 if (x < minX) minX = x
                 if (x > maxX) maxX = x
                 if (y < minY) minY = y
@@ -818,8 +955,15 @@ private fun fireonTapeRect(
         y++
     }
     if (minX != Int.MAX_VALUE) {
+        // Cover the real letter edges, clamped to the line band so the
+        // tape cannot grow a tail below or beside the balloon.
         rect.union(
-            RectF(minX - 2f, minY - 2f, maxX + 3f, maxY + 3f),
+            RectF(
+                maxOf(minX - 2f, line.left - h * 0.5f),
+                maxOf(minY - 2f, line.top - h * 0.38f),
+                minOf(maxX + 3f, line.right + h * 0.5f),
+                minOf(maxY + 3f, line.bottom + h * 0.38f),
+            ),
         )
     }
     // Hard limit: inside the balloon or box, always.
@@ -865,7 +1009,7 @@ private fun fireonDetectNarrationBox(bitmap: Bitmap, block: FireonBlock): RectF?
         val xEnd = (box.right - 2).coerceAtMost(bitmap.width - 1)
         while (x <= xEnd) {
             total++
-            if (fireonLuminance(bitmap.getPixel(x, y)) < 150) dark++
+            if (fireonLuminance(bitmap.getPixel(x, y)) < 175) dark++
             x += 2
         }
         return if (total == 0) 0f else dark.toFloat() / total
@@ -878,7 +1022,7 @@ private fun fireonDetectNarrationBox(bitmap: Bitmap, block: FireonBlock): RectF?
         val yEnd = (box.bottom - 2).coerceAtMost(bitmap.height - 1)
         while (y <= yEnd) {
             total++
-            if (fireonLuminance(bitmap.getPixel(x, y)) < 150) dark++
+            if (fireonLuminance(bitmap.getPixel(x, y)) < 175) dark++
             y += 2
         }
         return if (total == 0) 0f else dark.toFloat() / total
@@ -887,25 +1031,25 @@ private fun fireonDetectNarrationBox(bitmap: Bitmap, block: FireonBlock): RectF?
     var top: Int? = null
     var y = box.top - 2
     while (y >= box.top - maxPadY && y >= 0) {
-        if (horizontalCoverage(y) >= 0.78f) { top = y; break }
+        if (horizontalCoverage(y) >= 0.68f) { top = y; break }
         y--
     }
     var bottom: Int? = null
     y = box.bottom + 2
     while (y <= box.bottom + maxPadY && y < bitmap.height) {
-        if (horizontalCoverage(y) >= 0.78f) { bottom = y; break }
+        if (horizontalCoverage(y) >= 0.68f) { bottom = y; break }
         y++
     }
     var left: Int? = null
     var x = box.left - 2
     while (x >= box.left - maxPadX && x >= 0) {
-        if (verticalCoverage(x) >= 0.78f) { left = x; break }
+        if (verticalCoverage(x) >= 0.68f) { left = x; break }
         x--
     }
     var right: Int? = null
     x = box.right + 2
     while (x <= box.right + maxPadX && x < bitmap.width) {
-        if (verticalCoverage(x) >= 0.78f) { right = x; break }
+        if (verticalCoverage(x) >= 0.68f) { right = x; break }
         x++
     }
 
@@ -948,7 +1092,7 @@ private fun fireonDetectNarrationBox(bitmap: Bitmap, block: FireonBlock): RectF?
         left?.let { interiorLightVertical(it, 1) },
         right?.let { interiorLightVertical(it, -1) },
     )
-    if (interiorChecks.count { it } < 3) return null
+    if (interiorChecks.count { it } < 2) return null
 
     val padTop = top?.let { box.top - it }
     val padBottom = bottom?.let { it - box.bottom }
