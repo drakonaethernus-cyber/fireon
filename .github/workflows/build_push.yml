@@ -41,3 +41,13 @@ jobs:
         with:
           name: fireon-debug-${{ github.sha }}
           path: app/build/outputs/apk/debug/*.apk
+
+      - name: Publish APK direct download
+        if: github.ref == 'refs/heads/fireon-build'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK=$(ls app/build/outputs/apk/debug/*.apk | head -1)
+          cp "$APK" fireon.apk
+          gh release view fireon-latest >/dev/null 2>&1 || gh release create fireon-latest --target "$GITHUB_SHA" --title "Fireon (mais recente)" --notes "APK direto do Fireon, sempre a compilacao mais recente. Baixe o fireon.apk abaixo."
+          gh release upload fireon-latest fireon.apk --clobber
