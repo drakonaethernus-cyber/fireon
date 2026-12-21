@@ -18,6 +18,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
 import androidx.compose.foundation.layout.Row
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.clickable
@@ -44,6 +45,7 @@ class FireonTranslatorSettingsScreen : Screen() {
         var model by remember { mutableStateOf(FireonTranslatorPrefs.model(context)) }
         var saved by remember { mutableStateOf(false) }
         var offline by remember { mutableStateOf(FireonTranslatorPrefs.offline(context)) }
+        var inspect by remember { mutableStateOf(FireonTranslatorPrefs.inspect(context)) }
         Column(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         ) {
@@ -119,6 +121,27 @@ class FireonTranslatorSettingsScreen : Screen() {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            }
+            Spacer(Modifier.height(16.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().clickable {
+                    inspect = !inspect; FireonTranslatorPrefs.saveInspect(context, inspect)
+                },
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Modo de inspeção (diagnóstico)", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "Mostra contornos numerados, linhas do OCR e a decisão de cada bloco " +
+                            "sobre a página traduzida. Não muda a tradução; desligado, a página " +
+                            "volta ao normal.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = inspect, onCheckedChange = {
+                    inspect = it; FireonTranslatorPrefs.saveInspect(context, it)
+                })
             }
             Spacer(Modifier.height(16.dp))
             OutlinedTextField(

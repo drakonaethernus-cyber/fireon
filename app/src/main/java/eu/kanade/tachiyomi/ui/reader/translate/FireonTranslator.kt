@@ -39,6 +39,11 @@ object FireonTranslatorPrefs {
     fun saveOffline(c: Context, offline: Boolean) {
         c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("offline", offline).apply()
     }
+    /** Inspection/diagnostic overlay: off by default, draws only. */
+    fun inspect(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("inspect", false)
+    fun saveInspect(c: Context, inspect: Boolean) {
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("inspect", inspect).apply()
+    }
     fun save(c: Context, key: String, base: String, model: String) {
         c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString("api_key", key.trim()).putString("base_url", base.trim())
@@ -78,11 +83,16 @@ fun fireonCacheFile(context: Context, sourcePath: String): File {
 fun fireonTranslatedCacheFile(context: Context, path: String): File =
     fireonCacheFile(
         context,
-        path + (if (FireonTranslatorPrefs.offline(context)) "#offline" else "#online") + "#tape3box1linked1",
+        path + (if (FireonTranslatorPrefs.offline(context)) "#offline" else "#online") +
+            "#tape3box1linked1" + (if (FireonTranslatorPrefs.inspect(context)) "#inspect1" else ""),
     )
 
 fun fireonLoadingCacheFile(context: Context, path: String): File =
-    fireonCacheFile(context, path + "#loading#tape3box1linked1")
+    fireonCacheFile(
+        context,
+        path + "#loading#tape3box1linked1" +
+            (if (FireonTranslatorPrefs.inspect(context)) "#inspect1" else ""),
+    )
 
 /**
  * Loading version of a page: same art, every balloon with loading dots
@@ -99,7 +109,12 @@ suspend fun fireonLoadingPage(context: Context, path: String): File? =
             fireonBlockCache.put(path, it)
         }
         if (blocks.isEmpty()) return@withContext null
-        val drawn = fireonDrawTranslations(src, blocks, blocks.map { "•••" })
+        val loadingDrawn = fireonDrawTranslations(src, blocks, blocks.map { "•••" })
+        val drawn = if (FireonTranslatorPrefs.inspect(context)) {
+            fireonDrawInspection(src, loadingDrawn, blocks, blocks.map { "•••" }, loading = true)
+        } else {
+            loadingDrawn
+        }
         runCatching {
             FileOutputStream(cache).use { drawn.compress(Bitmap.CompressFormat.JPEG, 88, it) }
         }
@@ -149,6 +164,7 @@ suspend fun fireonTranslatePage(
     // spatial unit it is. Classification failure never leaves English:
     // the fallback is translating with tight tape over the letters.
     val translations = firstPass.toMutableList()
+    val forcedAccepted = mutableSetOf<Int>()
     val leftover = blocks.indices.filter { i ->
         fireonNeedsRetranslation(src, blocks[i], translations.getOrNull(i).orEmpty())
     }
@@ -170,12 +186,18 @@ suspend fun fireonTranslatePage(
                     !candidate.equals(blocks[i].text, ignoreCase = true)
                 ) {
                     translations[i] = candidate
+                    forcedAccepted.add(i)
                 }
             }
         }
     }
     onStage("Desenhando nos balões...")
-    val drawn = fireonDrawTranslations(src, blocks, translations)
+    val translatedDrawn = fireonDrawTranslations(src, blocks, translations)
+    val drawn = if (FireonTranslatorPrefs.inspect(context)) {
+        fireonDrawInspection(src, translatedDrawn, blocks, translations, forcedAccepted)
+    } else {
+        translatedDrawn
+    }
     runCatching {
         FileOutputStream(cache).use { drawn.compress(Bitmap.CompressFormat.JPEG, 88, it) }
     }
@@ -643,6 +665,237 @@ fun fireonDrawTranslations(source: Bitmap, blocks: List<FireonBlock>, translatio
         )
     }
     return out
+}
+
+/**
+ * Inspection/diagnostic overlay. Draws only, on top of the already drawn
+ * translated page: it never changes OCR, grouping, translation or tape.
+ * Each block gets a numbered outline, its OCR lines dashed inside, and a
+ * short label with the kind of block, the decision taken for it and the
+ * first words the OCR read, so a screenshot shows what the app saw.
+ *
+ * Colors: green translated, orange forced retranslation, blue linked
+ * pair, purple ignored lettering, red failed, gray still loading.
+ */
+fun fireonDrawInspection(
+    source: Bitmap,
+    drawn: Bitmap,
+    blocks: List<FireonBlock>,
+    translations: List<String>,
+    forced: Set<Int> = emptySet(),
+    loading: Boolean = false,
+): Bitmap {
+    val out = drawn.copy(Bitmap.Config.ARGB_8888, true)
+    val canvas = Canvas(out)
+    val unit = (maxOf(out.width, out.height) / 1400f).coerceIn(0.55f, 1.6f)
+    val labelSize = 30f * unit
+    val snippetSize = 23f * unit
+    val pad = 8f * unit
+
+    val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 4.5f * unit
+    }
+    val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.2f * unit
+        pathEffect = android.graphics.DashPathEffect(
+            floatArrayOf(10f * unit, 7f * unit),
+            0f,
+        )
+    }
+    val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        textSize = labelSize
+    }
+    val snippetPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.SANS_SERIF
+        textSize = snippetSize
+    }
+
+    fun textColorFor(bg: Int): Int =
+        if (fireonLuminance(bg) > 150) Color.BLACK else Color.WHITE
+
+    // Legend, top-left, so the screenshot explains itself.
+    val legend = listOf(
+        Color.rgb(0, 166, 81) to "traduzido",
+        Color.rgb(255, 145, 0) to "retraduzido forçado",
+        Color.rgb(41, 121, 255) to "ligado (bolhas juntas)",
+        Color.rgb(170, 0, 255) to "ignorado letreiro",
+        Color.rgb(213, 0, 0) to "falhou / ficou inglês",
+        Color.rgb(117, 117, 117) to "carregando",
+    )
+    val legendTitle = "INSPEÇÃO: bloco, tipo, decisão, OCR"
+    val legendFoot = "tracejado = linhas do OCR"
+    val legendTextW = maxOf(
+        labelPaint.measureText(legendTitle),
+        legend.maxOf { snippetPaint.measureText(it.second) } + 34f * unit,
+        snippetPaint.measureText(legendFoot),
+    )
+    val legendRowH = snippetSize * 1.35f
+    val legendH = pad * 2 + labelSize * 1.3f + legend.size * legendRowH + legendRowH
+    fillPaint.color = Color.argb(215, 0, 0, 0)
+    canvas.drawRect(0f, 0f, legendTextW + pad * 2, legendH, fillPaint)
+    labelPaint.color = Color.WHITE
+    var ly = pad + labelSize
+    canvas.drawText(legendTitle, pad, ly, labelPaint)
+    ly += labelSize * 0.3f
+    for ((color, name) in legend) {
+        ly += legendRowH
+        fillPaint.color = color
+        canvas.drawRect(pad, ly - snippetSize, pad + 24f * unit, ly - snippetSize * 0.15f, fillPaint)
+        snippetPaint.color = Color.WHITE
+        canvas.drawText(name, pad + 34f * unit, ly, snippetPaint)
+    }
+    ly += legendRowH
+    snippetPaint.color = Color.WHITE
+    canvas.drawText(legendFoot, pad, ly, snippetPaint)
+
+    blocks.forEachIndexed { i, block ->
+        val translation = translations.getOrNull(i)?.trim().orEmpty()
+        val lettering = block.parts.size <= 1 && fireonIsLettering(source, block)
+        val failed = !loading && !lettering &&
+            (translation.isBlank() ||
+                translation.equals("[IGNORAR]", ignoreCase = true) ||
+                translation.equals(block.text, ignoreCase = true) ||
+                fireonNeedsRetranslation(source, block, translation))
+        val (decision, color) = when {
+            loading -> "carregando" to Color.rgb(117, 117, 117)
+            lettering -> "ignorado letreiro" to Color.rgb(170, 0, 255)
+            failed -> "falhou" to Color.rgb(213, 0, 0)
+            i in forced -> "retraduzido" to Color.rgb(255, 145, 0)
+            block.parts.size > 1 -> "ligado traduzido" to Color.rgb(41, 121, 255)
+            else -> "traduzido" to Color.rgb(0, 166, 81)
+        }
+        val kind = when {
+            block.parts.size > 1 -> "ligado"
+            lettering -> "letreiro"
+            else -> fireonInspectionKind(source, block)
+        }
+        // Chain: a separate balloon stacked right against another one.
+        val chain = block.parts.size <= 1 && blocks.indices.any { j ->
+            if (j == i) return@any false
+            val other = blocks[j].box
+            val overlapX = minOf(block.box.right, other.right) -
+                maxOf(block.box.left, other.left)
+            val gapY = maxOf(
+                other.top - block.box.bottom,
+                block.box.top - other.bottom,
+            )
+            overlapX > minOf(block.box.width(), other.width()) * 0.3f &&
+                gapY in -block.lineHeight.toInt()..(block.lineHeight * 1.2f).toInt()
+        }
+        val kindLabel = if (chain) "$kind/cadeia" else kind
+
+        // Block outline with a translucent wash of the decision color.
+        val outline = RectF(
+            block.box.left - 6f * unit,
+            block.box.top - 6f * unit,
+            block.box.right + 6f * unit,
+            block.box.bottom + 6f * unit,
+        )
+        fillPaint.color = Color.argb(
+            34,
+            Color.red(color),
+            Color.green(color),
+            Color.blue(color),
+        )
+        canvas.drawRect(outline, fillPaint)
+        strokePaint.color = color
+        canvas.drawRect(outline, strokePaint)
+
+        // OCR lines, dashed, inside the block (or inside each part).
+        linePaint.color = color
+        val lineOwners = if (block.parts.size > 1) block.parts else listOf(block)
+        for (owner in lineOwners) {
+            for (line in owner.lines) {
+                canvas.drawRect(RectF(line), linePaint)
+            }
+        }
+
+        // Linked pair: each original balloon outlined and lettered, so
+        // the split of one translation across parts is visible.
+        if (block.parts.size > 1) {
+            block.parts.forEachIndexed { p, part ->
+                val partRect = RectF(
+                    part.box.left - 3f * unit,
+                    part.box.top - 3f * unit,
+                    part.box.right + 3f * unit,
+                    part.box.bottom + 3f * unit,
+                )
+                strokePaint.color = color
+                canvas.drawRect(partRect, strokePaint)
+                val tag = "${i + 1}${'a' + p}"
+                val tagW = snippetPaint.measureText(tag) + pad
+                val tagH = snippetSize * 1.35f
+                val tagX = partRect.left.coerceIn(0f, maxOf(0f, out.width - tagW))
+                val tagY = (partRect.top - tagH).coerceAtLeast(0f)
+                fillPaint.color = color
+                canvas.drawRect(tagX, tagY, tagX + tagW, tagY + tagH, fillPaint)
+                snippetPaint.color = textColorFor(color)
+                canvas.drawText(tag, tagX + pad / 2, tagY + snippetSize, snippetPaint)
+            }
+        }
+
+        // Label: number, kind, decision, then the OCR reading.
+        val title = "#${i + 1} $kindLabel $decision"
+        val snippet = block.text.replace(Regex("\\s+"), " ").trim()
+            .let { if (it.length > 36) it.take(36) + "…" else it }
+        val labelW = maxOf(
+            labelPaint.measureText(title),
+            snippetPaint.measureText(snippet),
+        ) + pad * 2
+        val labelH = pad * 2 + labelSize + snippetSize * 1.25f
+        val labelX = outline.left.coerceIn(0f, maxOf(0f, out.width - labelW))
+        var labelY = outline.top - labelH - 4f * unit
+        if (labelY < 0f) labelY = outline.top + 4f * unit
+        labelY = labelY.coerceIn(0f, maxOf(0f, out.height - labelH))
+        fillPaint.color = color
+        canvas.drawRect(labelX, labelY, labelX + labelW, labelY + labelH, fillPaint)
+        labelPaint.color = textColorFor(color)
+        canvas.drawText(title, labelX + pad, labelY + pad + labelSize * 0.85f, labelPaint)
+        snippetPaint.color = textColorFor(color)
+        canvas.drawText(
+            snippet,
+            labelX + pad,
+            labelY + pad + labelSize + snippetSize,
+            snippetPaint,
+        )
+
+        // Big number badge on the block corner.
+        val radius = labelSize * 0.8f
+        val badgeX = outline.left.coerceIn(radius, maxOf(radius, out.width - radius))
+        val badgeY = outline.top.coerceIn(radius, maxOf(radius, out.height - radius))
+        fillPaint.color = color
+        canvas.drawCircle(badgeX, badgeY, radius, fillPaint)
+        labelPaint.color = textColorFor(color)
+        labelPaint.textAlign = Paint.Align.CENTER
+        canvas.drawText(
+            "${i + 1}",
+            badgeX,
+            badgeY + labelSize * 0.36f,
+            labelPaint,
+        )
+        labelPaint.textAlign = Paint.Align.LEFT
+    }
+    return out
+}
+
+/** Kind of one block for the inspection label, same signals as drawing. */
+private fun fireonInspectionKind(source: Bitmap, block: FireonBlock): String {
+    if (fireonDetectNarrationBox(source, block) != null) return "caixa"
+    val sampledBg = fireonSampleBackground(source, block.box)
+    val (balloon, oval) = fireonDetectBalloon(source, block.box, sampledBg)
+    val reliable = balloon.width() <= block.box.width() * 2.2f &&
+        balloon.height() <= block.box.height() * 2.6f &&
+        balloon.left <= block.box.left && balloon.right >= block.box.right &&
+        balloon.top <= block.box.top && balloon.bottom >= block.box.bottom
+    return when {
+        reliable && oval -> "fala"
+        reliable -> "caixa"
+        else -> "arte"
+    }
 }
 
 /**

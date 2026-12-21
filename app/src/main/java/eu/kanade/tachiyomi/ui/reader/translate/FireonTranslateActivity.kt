@@ -51,7 +51,11 @@ class FireonTranslateActivity : ComponentActivity() {
                 LaunchedEffect(path) {
                     try {
                         val result = withContext(Dispatchers.IO) {
-                            val cache = fireonCacheFile(this@FireonTranslateActivity, path)
+                            val inspect = FireonTranslatorPrefs.inspect(this@FireonTranslateActivity)
+                            val cache = fireonCacheFile(
+                                this@FireonTranslateActivity,
+                                path + if (inspect) "#inspect1" else "",
+                            )
                             val src = BitmapFactory.decodeFile(path)
                                 ?: throw IllegalStateException("Não consegui abrir a imagem da página")
                             original = src
@@ -72,7 +76,12 @@ class FireonTranslateActivity : ComponentActivity() {
                                     status = "Desenhando o português nos balões..."
                                     progress = 0.85f
                                 }
-                                val drawn = fireonDrawTranslations(src, blocks, translations)
+                                val translated = fireonDrawTranslations(src, blocks, translations)
+                                val drawn = if (inspect) {
+                                    fireonDrawInspection(src, translated, blocks, translations)
+                                } else {
+                                    translated
+                                }
                                 FileOutputStream(cache).use {
                                     drawn.compress(Bitmap.CompressFormat.PNG, 100, it)
                                 }
