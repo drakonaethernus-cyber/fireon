@@ -67,11 +67,11 @@ fun fireonCacheFile(context: Context, sourcePath: String): File {
 fun fireonTranslatedCacheFile(context: Context, path: String): File =
     fireonCacheFile(
         context,
-        path + (if (FireonTranslatorPrefs.offline(context)) "#offline" else "#online") + "#shape3",
+        path + (if (FireonTranslatorPrefs.offline(context)) "#offline" else "#online") + "#shape4",
     )
 
 fun fireonLoadingCacheFile(context: Context, path: String): File =
-    fireonCacheFile(context, path + "#loading#shape3")
+    fireonCacheFile(context, path + "#loading#shape4")
 
 /**
  * Loading version of a page: same art, every balloon covered in its own
@@ -364,6 +364,10 @@ fun fireonTranslateTexts(context: Context, texts: List<String>): List<String> {
     return result
 }
 
+
+/** One detected balloon: bounds, shape and its own fill color. */
+private data class FireonBalloon(val bounds: RectF, val oval: Boolean, val fill: Int)
+
 fun fireonDrawTranslations(source: Bitmap, blocks: List<FireonBlock>, translations: List<String>): Bitmap {
     val out = source.copy(Bitmap.Config.ARGB_8888, true)
     val canvas = Canvas(out)
@@ -372,25 +376,57 @@ fun fireonDrawTranslations(source: Bitmap, blocks: List<FireonBlock>, translatio
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         textAlign = Paint.Align.CENTER
     }
+    // Detect every balloon first so overlaps between neighbours can be
+    // resolved before anything is painted.
+    data class Job(val block: FireonBlock, val text: String, var balloon: FireonBalloon)
+    val jobs = mutableListOf<Job>()
     blocks.forEachIndexed { i, block ->
         val text = translations.getOrNull(i)?.trim().orEmpty()
         if (text.isBlank() || text.equals("[IGNORAR]", ignoreCase = true)) return@forEachIndexed
         if (text.equals(block.text, ignoreCase = true)) return@forEachIndexed
-
-        val sampledBg = fireonSampleBackground(source, block.box)
-        val (preBalloon, _) = fireonDetectBalloon(source, block.box, sampledBg)
-        val bgColor = fireonSampleInsideBorder(source, preBalloon) ?: sampledBg
-        // Detect the actual balloon around the text and its shape, so a round
-        // balloon gets an oval cover and a square narration box gets a
-        // rectangular cover, instead of a rectangle over everything.
-        val (balloon, oval) = fireonDetectBalloon(source, block.box, bgColor)
-        // balloon bounds come from the traced black border when found.
+        jobs.add(Job(block, text, fireonFloodBalloon(source, block.box)))
+    }
+    // Neighbouring balloons must never cover each other: shrink overlapping
+    // bounds toward their own text centre until they separate. The floor is
+    // the text box plus a small pad, so letters are always covered.
+    repeat(24) {
+        var moved = false
+        for (a in jobs.indices) for (b in a + 1 until jobs.size) {
+            val ba = jobs[a].balloon.bounds
+            val bb = jobs[b].balloon.bounds
+            val overlapX = minOf(ba.right, bb.right) - maxOf(ba.left, bb.left)
+            val overlapY = minOf(ba.bottom, bb.bottom) - maxOf(ba.top, bb.top)
+            if (overlapX <= 2f || overlapY <= 2f) continue
+            // Only real area overlap counts; touching edges are fine.
+            val area = overlapX * overlapY
+            val smaller = minOf(ba.width() * ba.height(), bb.width() * bb.height())
+            if (area < smaller * 0.04f) continue
+            moved = true
+            for (job in listOf(jobs[a], jobs[b])) {
+                val r = job.balloon.bounds
+                val cx = job.block.box.centerX().toFloat()
+                val cy = job.block.box.centerY().toFloat()
+                val minW = job.block.box.width() + 14f
+                val minH = job.block.box.height() + 12f
+                val nw = maxOf(minW, r.width() * 0.94f)
+                val nh = maxOf(minH, r.height() * 0.94f)
+                job.balloon = job.balloon.copy(
+                    bounds = RectF(cx - nw / 2, cy - nh / 2, cx + nw / 2, cy + nh / 2),
+                )
+            }
+        }
+        if (!moved) return@repeat
+    }
+    for (job in jobs) {
+        val block = job.block
+        val text = job.text
+        val balloon = job.balloon.bounds
+        val oval = job.balloon.oval
+        val bgColor = job.balloon.fill
         val cx = balloon.centerX()
         val cy = balloon.centerY()
-        // Usable area for text: inscribed rectangle for an oval, almost the
-        // whole box for a rectangle.
-        val innerW = balloon.width() * if (oval) 0.74f else 0.92f
-        val innerH = balloon.height() * if (oval) 0.78f else 0.92f
+        val innerW = balloon.width() * if (oval) 0.76f else 0.92f
+        val innerH = balloon.height() * if (oval) 0.80f else 0.92f
 
         var size = (block.lineHeight * 1.05f).coerceIn(12f, 90f)
         var lines: List<String>
@@ -402,7 +438,7 @@ fun fireonDrawTranslations(source: Bitmap, blocks: List<FireonBlock>, translatio
             if ((neededH <= innerH && widest <= innerW) || size <= 10f) break
             size -= 1.5f
         }
-        while (size < block.lineHeight * 1.5f) {
+        while (size < block.lineHeight * 1.6f) {
             val trial = size + 2f
             tp.textSize = trial
             val trialLines = wrapText(text, tp, innerW)
@@ -417,17 +453,13 @@ fun fireonDrawTranslations(source: Bitmap, blocks: List<FireonBlock>, translatio
         val luminance = (0.299 * Color.red(bgColor) + 0.587 * Color.green(bgColor) +
             0.114 * Color.blue(bgColor)) / 255.0
         tp.color = if (luminance < 0.45) Color.WHITE else Color.BLACK
+        // Paint exactly the detected interior: the original black border
+        // stays visible around the cover, so the balloon keeps its own
+        // outline, size and shape. No growth beyond the border.
         if (oval) {
-            // Slightly larger than the detected bounds so no original letter
-            // peeks out at the edges of the ellipse.
-            val growX = balloon.width() * 0.04f
-            val growY = balloon.height() * 0.04f
-            canvas.drawOval(
-                RectF(balloon.left - growX, balloon.top - growY, balloon.right + growX, balloon.bottom + growY),
-                bg,
-            )
+            canvas.drawOval(balloon, bg)
         } else {
-            val radius = minOf(balloon.width(), balloon.height()) * 0.06f
+            val radius = minOf(balloon.width(), balloon.height()) * 0.05f
             canvas.drawRoundRect(balloon, radius, radius, bg)
         }
 
@@ -439,6 +471,153 @@ fun fireonDrawTranslations(source: Bitmap, blocks: List<FireonBlock>, translatio
         }
     }
     return out
+}
+
+/**
+ * Find the balloon by flood fill, the way Julian described it: letters
+ * inside, black border in a closed circuit around them, whatever the fill
+ * color is. The fill starts around the text and cannot cross dark border
+ * pixels, so the region is the balloon interior itself and can never spill
+ * into the artwork. Hard caps relative to the text box stop any leak
+ * through the tail opening from becoming a giant cover. Shape comes from
+ * how much of its bounding box the region fills: an oval fills about
+ * three quarters, a square box almost everything.
+ */
+private fun fireonFloodBalloon(source: Bitmap, box: Rect): FireonBalloon {
+    val fallbackFill = fireonSampleBackground(source, box)
+    fun fallback(): FireonBalloon {
+        val padX = maxOf(8f, box.width() * 0.14f)
+        val padY = maxOf(7f, box.height() * 0.20f)
+        return FireonBalloon(
+            RectF(box.left - padX, box.top - padY, box.right + padX, box.bottom + padY),
+            oval = true,
+            fill = fallbackFill,
+        )
+    }
+    // Search window: generous around the text, but capped. A real balloon
+    // is at most about twice the text width; anything beyond is artwork.
+    val maxW = maxOf(box.width() * 2.0f, box.width() + 90f)
+    val maxH = maxOf(box.height() * 2.3f, box.height() + 90f)
+    val winL = maxOf(0, (box.centerX() - maxW / 2).toInt())
+    val winT = maxOf(0, (box.centerY() - maxH / 2).toInt())
+    val winR = minOf(source.width - 1, (box.centerX() + maxW / 2).toInt())
+    val winB = minOf(source.height - 1, (box.centerY() + maxH / 2).toInt())
+    val winW = winR - winL + 1
+    val winH = winB - winT + 1
+    if (winW < 8 || winH < 8) return fallback()
+
+    // Seed color: median of non-dark pixels inside the text box, i.e. the
+    // balloon fill right around the letters.
+    val seedSamples = mutableListOf<Int>()
+    var sy = box.top
+    while (sy <= box.bottom) {
+        var sx = box.left
+        while (sx <= box.right) {
+            if (sx in 0 until source.width && sy in 0 until source.height) {
+                val c = source.getPixel(sx, sy)
+                val lum = 0.299 * Color.red(c) + 0.587 * Color.green(c) + 0.114 * Color.blue(c)
+                if (lum > 110) seedSamples.add(c)
+            }
+            sx += 3
+        }
+        sy += 3
+    }
+    if (seedSamples.size < 8) return fallback()
+    val seedR = seedSamples.map { Color.red(it) }.sorted()[seedSamples.size / 2]
+    val seedG = seedSamples.map { Color.green(it) }.sorted()[seedSamples.size / 2]
+    val seedB = seedSamples.map { Color.blue(it) }.sorted()[seedSamples.size / 2]
+
+    val pixels = IntArray(winW * winH)
+    source.getPixels(pixels, 0, winW, winL, winT, winW, winH)
+    fun passable(x: Int, y: Int): Boolean {
+        val c = pixels[(y - winT) * winW + (x - winL)]
+        val lum = 0.299 * Color.red(c) + 0.587 * Color.green(c) + 0.114 * Color.blue(c)
+        if (lum < 120) return false // letters and the black border circuit
+        val dr = Color.red(c) - seedR
+        val dg = Color.green(c) - seedG
+        val db = Color.blue(c) - seedB
+        return dr * dr + dg * dg + db * db < 85 * 85
+    }
+
+    // Seeds: passable points on a ring just outside the text box plus inside
+    // it, so the fill starts inside the balloon even when letters block the
+    // centre.
+    val visited = BooleanArray(winW * winH)
+    val queue = ArrayDeque<Int>()
+    fun enqueue(x: Int, y: Int) {
+        if (x !in winL..winR || y !in winT..winB) return
+        val idx = (y - winT) * winW + (x - winL)
+        if (!visited[idx] && passable(x, y)) {
+            visited[idx] = true
+            queue.addLast(idx)
+        }
+    }
+    var gx = box.left - 4
+    while (gx <= box.right + 4) {
+        enqueue(gx, box.top - 4); enqueue(gx, box.bottom + 4)
+        gx += 4
+    }
+    var gy = box.top - 4
+    while (gy <= box.bottom + 4) {
+        enqueue(box.left - 4, gy); enqueue(box.right + 4, gy)
+        gy += 4
+    }
+    var ix = box.left
+    while (ix <= box.right) {
+        var iy = box.top
+        while (iy <= box.bottom) {
+            enqueue(ix, iy)
+            iy += 5
+        }
+        ix += 5
+    }
+    if (queue.isEmpty()) return fallback()
+
+    var minX = Int.MAX_VALUE; var maxX = Int.MIN_VALUE
+    var minY = Int.MAX_VALUE; var maxY = Int.MIN_VALUE
+    var count = 0
+    var touchesWindowEdge = false
+    val fillSamples = mutableListOf<Int>()
+    while (queue.isNotEmpty()) {
+        val idx = queue.removeFirst()
+        val x = winL + idx % winW
+        val y = winT + idx / winW
+        count++
+        if (x < minX) minX = x
+        if (x > maxX) maxX = x
+        if (y < minY) minY = y
+        if (y > maxY) maxY = y
+        if (x == winL || x == winR || y == winT || y == winB) touchesWindowEdge = true
+        if (count % 37 == 0) fillSamples.add(pixels[idx])
+        enqueue(x + 1, y); enqueue(x - 1, y); enqueue(x, y + 1); enqueue(x, y - 1)
+    }
+    val regionW = (maxX - minX + 1).toFloat()
+    val regionH = (maxY - minY + 1).toFloat()
+    // Leak checks: region must contain the text, stay within caps and not
+    // run to the window edge, which would mean it escaped the balloon.
+    if (count < 60 || touchesWindowEdge) return fallback()
+    if (minX > box.left + 4 || maxX < box.right - 4 ||
+        minY > box.top + 4 || maxY < box.bottom - 4
+    ) return fallback()
+    if (regionW > maxW || regionH > maxH) return fallback()
+
+    val fillRatio = count / (regionW * regionH)
+    val oval = fillRatio < 0.86f
+    val fill = if (fillSamples.size >= 8) {
+        Color.rgb(
+            fillSamples.map { Color.red(it) }.sorted()[fillSamples.size / 2],
+            fillSamples.map { Color.green(it) }.sorted()[fillSamples.size / 2],
+            fillSamples.map { Color.blue(it) }.sorted()[fillSamples.size / 2],
+        )
+    } else {
+        Color.rgb(seedR, seedG, seedB)
+    }
+    // Bounds are the interior itself; expand by 1px to meet the border.
+    return FireonBalloon(
+        RectF(minX - 1f, minY - 1f, maxX + 2f, maxY + 2f),
+        oval = oval,
+        fill = fill,
+    )
 }
 
 private fun fireonIsBalloonPixel(color: Int, bgColor: Int): Boolean {
