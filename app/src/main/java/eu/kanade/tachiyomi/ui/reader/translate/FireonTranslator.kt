@@ -78,11 +78,11 @@ fun fireonCacheFile(context: Context, sourcePath: String): File {
 fun fireonTranslatedCacheFile(context: Context, path: String): File =
     fireonCacheFile(
         context,
-        path + (if (FireonTranslatorPrefs.offline(context)) "#offline" else "#online") + "#recog1linked1",
+        path + (if (FireonTranslatorPrefs.offline(context)) "#offline" else "#online") + "#tape2center1linked1",
     )
 
 fun fireonLoadingCacheFile(context: Context, path: String): File =
-    fireonCacheFile(context, path + "#loading#recog1linked1")
+    fireonCacheFile(context, path + "#loading#tape2center1linked1")
 
 /**
  * Loading version of a page: same art, every balloon with loading dots
@@ -635,22 +635,18 @@ private fun fireonDrawBlock(
         // Text on art gets the minimum tight tape, colored per line from
         // the background right around that line's letters.
         val tapes: List<Pair<RectF, Int>> = lineBoxes.map { line ->
-            val pad = minOf(2f, line.height() * 0.04f)
-            val rect = if (narration) {
-                val inset = maxOf(3f, minOf(balloon.width(), balloon.height()) * 0.02f)
-                RectF(
-                    balloon.left + inset, line.top - pad,
-                    balloon.right - inset, line.bottom + pad,
-                )
-            } else {
-                RectF(line.left - pad, line.top - pad, line.right + pad, line.bottom + pad)
-            }
             val color = if (reliable) {
                 fireonSampleFillInside(source, block.box)
                     ?: fireonSampleInsideBorder(source, balloon) ?: sampledBg
             } else {
                 fireonSampleAroundLine(source, line)
             }
+            // A little more slack than the old 2px, and when the interior
+            // is proven the tape grows to the actual letter pixels of the
+            // line, antialiasing included, so no English edge survives.
+            // It is clipped to the interior: never outside the balloon or
+            // box, never over panel, art or a face, and never exaggerated.
+            val rect = fireonTapeRect(source, line, balloon, reliable, narration, oval, color)
             rect to color
         }
         val bgColor = tapes.first().second
@@ -666,13 +662,16 @@ private fun fireonDrawBlock(
             lineBoxes.maxOf { it.width() }.toFloat()
         }
         val textH = block.box.height().toFloat()
-        val cx = if (narration) {
+        // Center on the detected interior, not on the original text box:
+        // when the OCR box sits displaced toward a corner, centering on it
+        // left the Portuguese stuck in that corner of the balloon.
+        val cx = if (reliable) {
             balloon.centerX().toDouble()
         } else {
             lineBoxes.sumOf { it.exactCenterX().toDouble() * it.width() } /
                 lineBoxes.sumOf { it.width() }.coerceAtLeast(1)
         }
-        val cy = block.box.exactCenterY()
+        val cy = if (reliable) balloon.centerY() else block.box.exactCenterY()
         val minSize = maxOf(8f, block.lineHeight * 0.38f)
         var size = block.lineHeight.coerceIn(minSize, 90f)
         var spacing = 1.08f
@@ -729,6 +728,104 @@ private fun fireonDrawBlock(
 }
 
 
+
+
+/**
+ * Tape rectangle for one original line. Starts from the line box with a
+ * modest slack, then, when the balloon or box interior is proven, expands
+ * to cover every pixel that contrasts with the fill around that line: the
+ * letters themselves, including antialiased edges the tight OCR box can
+ * miss. The result is intersected with the interior, inset from the border,
+ * so it can never leave the balloon or box or cover panel, art or a face.
+ */
+private fun fireonTapeRect(
+    source: Bitmap,
+    line: Rect,
+    balloon: RectF,
+    reliable: Boolean,
+    narration: Boolean,
+    oval: Boolean,
+    fill: Int,
+): RectF {
+    val h = line.height().toFloat().coerceAtLeast(1f)
+    val padX = (h * 0.16f).coerceIn(3f, 9f)
+    val padY = (h * 0.20f).coerceIn(3f, 10f)
+    val rect = if (narration) {
+        val inset = maxOf(3f, minOf(balloon.width(), balloon.height()) * 0.02f)
+        RectF(
+            balloon.left + inset, line.top - padY,
+            balloon.right - inset, line.bottom + padY,
+        )
+    } else {
+        RectF(line.left - padX, line.top - padY, line.right + padX, line.bottom + padY)
+    }
+    if (!reliable) return rect
+
+    val inset = maxOf(4f, minOf(balloon.width(), balloon.height()) * 0.04f)
+    val interior = RectF(
+        balloon.left + inset, balloon.top + inset,
+        balloon.right - inset, balloon.bottom - inset,
+    )
+    if (interior.isEmpty) return rect
+
+    // Search just around the line for letter pixels: anything that
+    // contrasts with the fill, light antialiasing included.
+    val search = RectF(
+        line.left - maxOf(8f, h * 0.65f), line.top - maxOf(5f, h * 0.50f),
+        line.right + maxOf(8f, h * 0.65f), line.bottom + maxOf(5f, h * 0.50f),
+    )
+    if (!search.intersect(interior)) return rect
+    val fr = Color.red(fill)
+    val fg = Color.green(fill)
+    val fb = Color.blue(fill)
+    var minX = Int.MAX_VALUE
+    var minY = Int.MAX_VALUE
+    var maxX = Int.MIN_VALUE
+    var maxY = Int.MIN_VALUE
+    var y = search.top.toInt().coerceAtLeast(0)
+    val yEnd = search.bottom.toInt().coerceAtMost(source.height - 1)
+    val xStart = search.left.toInt().coerceAtLeast(0)
+    val xEnd = search.right.toInt().coerceAtMost(source.width - 1)
+    val icx = interior.centerX()
+    val icy = interior.centerY()
+    val irx = (interior.width() / 2f).coerceAtLeast(1f)
+    val iry = (interior.height() / 2f).coerceAtLeast(1f)
+    while (y <= yEnd) {
+        var x = xStart
+        while (x <= xEnd) {
+            // Round balloon: only pixels inside the oval count, so art in
+            // the corners never stretches the tape.
+            if (oval) {
+                val nx = (x - icx) / irx
+                val ny = (y - icy) / iry
+                if (nx * nx + ny * ny > 1f) {
+                    x++
+                    continue
+                }
+            }
+            val px = source.getPixel(x, y)
+            val dr = Color.red(px) - fr
+            val dg = Color.green(px) - fg
+            val db = Color.blue(px) - fb
+            if (dr * dr + dg * dg + db * db > 45 * 45) {
+                if (x < minX) minX = x
+                if (x > maxX) maxX = x
+                if (y < minY) minY = y
+                if (y > maxY) maxY = y
+            }
+            x++
+        }
+        y++
+    }
+    if (minX != Int.MAX_VALUE) {
+        rect.union(
+            RectF(minX - 2f, minY - 2f, maxX + 3f, maxY + 3f),
+        )
+    }
+    // Hard limit: inside the balloon or box, always.
+    if (!rect.intersect(interior)) return RectF(line)
+    return rect
+}
 
 /**
  * Own closed border bounds of one block: narration box first, then the
