@@ -23,11 +23,15 @@ class UiPreferences(
     private val preferenceStore: PreferenceStore,
 ) {
 
-    fun themeMode() = preferenceStore.getEnum("pref_theme_mode_key", ThemeMode.SYSTEM)
+    // Fireon default theme, chosen by Julian: light mode, Cloud (Nuvem)
+    // colors and the animated Aurora background on. These are only
+    // defaults for a fresh install or a user who never picked a
+    // theme; a stored choice is never overridden.
+    fun themeMode() = preferenceStore.getEnum("pref_theme_mode_key", ThemeMode.LIGHT)
 
     fun appTheme() = preferenceStore.getEnum(
         "pref_app_theme",
-        AppTheme.AURORA,
+        AppTheme.CLOUDFLARE,
     )
 
     fun themeDarkAmoled() = preferenceStore.getBoolean("pref_theme_dark_amoled_key", false)
@@ -145,7 +149,7 @@ class UiPreferences(
 
     fun showCircuitNavbar() = preferenceStore.getBoolean("show_circuit_navbar", false)
 
-    fun animatedAuroraBackground() = preferenceStore.getBoolean("animated_aurora_background", true)
+    fun animatedAuroraBackground() = preferenceStore.getBoolean("animated_aurora_background", true) // Fireon default: on
 
     fun auroraDarkRimLightEnabled() = preferenceStore.getBoolean("aurora_dark_rim_light_enabled", true)
 

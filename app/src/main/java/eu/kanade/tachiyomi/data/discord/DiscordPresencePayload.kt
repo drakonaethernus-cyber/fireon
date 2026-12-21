@@ -61,8 +61,8 @@ object DiscordPresencePayload {
                     "properties",
                     buildJsonObject {
                         put("os", "Android")
-                        put("browser", "Tadami")
-                        put("device", "Tadami")
+                        put("browser", "Fireon")
+                        put("device", "Fireon")
                     },
                 )
             },

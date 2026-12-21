@@ -23,7 +23,7 @@ object AniListRequestGuard {
 
     /** Идентифицирующие заголовки вместо дефолтного okhttp-UA. */
     val headers: Headers = Headers.Builder()
-        .add("User-Agent", "Tadami/0.61 (Android; discovery-suggestions)")
+        .add("User-Agent", "Fireon/0.61 (Android; discovery-suggestions)")
         .add("Accept", "application/json")
         .add("Accept-Language", "en-US,en;q=0.8")
         .build()

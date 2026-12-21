@@ -173,7 +173,7 @@ open class ShikimoriTrendingSource(
     private val metaCache = DiscoveryLruCache<DiscoveryMetadataCacheKey, DiscoveryMeta>(200)
 
     private val headers = Headers.Builder()
-        .add("User-Agent", "Tadami/1.0 (Android)")
+        .add("User-Agent", "Fireon/1.0 (Android)")
         .build()
 
     override suspend fun fetch(

@@ -134,7 +134,7 @@ fun ReelsAuroraFrostDrawer(
         onDismiss = onDismiss,
         title = when (selectedTab) {
             0 -> "Параметры плеера"
-            1 -> "Офлайн & Сеть Tadami"
+            1 -> "Offline e rede do Fireon"
             else -> "Плейлист источника"
         },
         innerScroll = false,
@@ -414,7 +414,7 @@ private fun PlayerTabContent(
             FrostSwitchRow(
                 icon = Icons.Filled.VisibilityOff,
                 title = "Reels Инкогнито",
-                subtitle = "Не записывать просмотры в историю Tadami",
+                subtitle = "Não registrar visualizações no histórico do Fireon",
                 checked = isIncognito,
                 onCheckedChange = onToggleIncognito,
             )

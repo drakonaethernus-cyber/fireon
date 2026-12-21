@@ -84,13 +84,13 @@ fun fireonTranslatedCacheFile(context: Context, path: String): File =
     fireonCacheFile(
         context,
         path + (if (FireonTranslatorPrefs.offline(context)) "#offline" else "#online") +
-            "#classif2tape4linked3contain1" + (if (FireonTranslatorPrefs.inspect(context)) "#inspect1" else ""),
+            "#classif3tape5linked3contain2nooverlap1" + (if (FireonTranslatorPrefs.inspect(context)) "#inspect1" else ""),
     )
 
 fun fireonLoadingCacheFile(context: Context, path: String): File =
     fireonCacheFile(
         context,
-        path + "#loading#classif2tape4linked3contain1" +
+        path + "#loading#classif3tape5linked3contain2nooverlap1" +
             (if (FireonTranslatorPrefs.inspect(context)) "#inspect1" else ""),
     )
 
@@ -236,25 +236,49 @@ private fun fireonNeedsRetranslation(
             (translation.isBlank() || translation.equals("[IGNORAR]", ignoreCase = true) ||
                 translation.equals(block.text, ignoreCase = true))
     }
-    // Forced retranslation is only for real speech and narration. Art,
-    // lettering, credits, signs, titles, names and sound effects may stay
-    // original without being treated as a failure. Short speech counts:
-    // a two-letter balloon left in English is still a balloon left in
-    // English, and size alone never marks it failed or excused.
+    // Forced retranslation is for real speech and narration, and also
+    // for arte blocks that read as speech: a small balloon whose border
+    // could not be proven lands in arte, and excusing arte wholesale
+    // left small balloons like TO SWIPING RIGHT in English with no
+    // tape at all. Proven lettering, credits, signs, titles, names
+    // and sound effects are classified letreiro before this point and
+    // may stay original without being treated as a failure. A lone
+    // arte word is still excused, as it is usually a name or sign.
+    // Short speech counts: size alone never excuses a balloon.
     val kind = fireonClassify(bitmap, block).kind
-    if (kind != "fala" && kind != "caixa") return false
+    if (kind == "letreiro") return false
+    val wordCount = block.text.lowercase()
+        .split(Regex("[^\\p{L}]+")).count { it.isNotEmpty() }
+    if (kind == "arte" && wordCount < 2) return false
     if (block.text.count { it.isLetter() } < 2) return false
     val t = translation.trim()
     if (t.isBlank() || t.equals("[IGNORAR]", ignoreCase = true)) return true
     if (t.equals(block.text, ignoreCase = true)) return true
-    // Half in English: most of the original content words survived.
+    // Half in English: original words survived inside the Portuguese,
+    // like LIE TO YOU left standing in a half-translated balloon.
+    // Three-letter words count, two survivors are enough even when
+    // they are a minority of a longer balloon, and a surviving
+    // English marker word alone already proves the fragment.
     val originalWords = block.text.lowercase()
-        .split(Regex("[^\\p{L}]+")).filter { it.length >= 4 }
-    if (originalWords.size >= 2) {
+        .split(Regex("[^\\p{L}]+")).filter { it.length >= 3 }
+    if (originalWords.isNotEmpty()) {
         val translatedWords = t.lowercase()
             .split(Regex("[^\\p{L}]+")).toSet()
         val survived = originalWords.count { it in translatedWords }
-        if (survived.toFloat() / originalWords.size >= 0.5f) return true
+        if (survived >= 2 &&
+            survived.toFloat() / originalWords.size >= 0.34f
+        ) {
+            return true
+        }
+        if (survived >= 1 && originalWords.size <= 2) return true
+        val englishMarkers = setOf(
+            "the", "you", "your", "and", "with", "from", "this", "that",
+            "what", "when", "where", "have", "will", "would", "never",
+            "lie", "right", "left",
+        )
+        if (englishMarkers.any { it in originalWords && it in translatedWords }) {
+            return true
+        }
     }
     return false
 }
@@ -738,7 +762,9 @@ fun fireonTranslateTexts(context: Context, texts: List<String>, force: Boolean =
             "curto possível, para caber no mesmo balão sem crescer, mantendo tom e nomes. " +
             "Traduza integralmente, sem omitir nenhuma linha nem parte. " +
             "Se a tradução ficar longa, encurte preservando o significado. Caixas de narração e " +
-            "pensamento também são falas: traduza sempre, nunca ignore. Só responda " +
+            "pensamento também são falas: traduza sempre, nunca ignore. Balão pequeno " +
+            "e fala gritada ou estilizada também são falas: traduza sempre, nunca " +
+            "ignore por tamanho nem por estilo da letra. Só responda " +
             "[IGNORAR] para letreiro, logo, placa de loja, título, créditos " +
             "(autor, editor, desenhista), nome próprio sozinho ou efeito sonoro " +
             "(onomatopeia). " +
@@ -797,14 +823,58 @@ fun fireonDrawTranslations(source: Bitmap, blocks: List<FireonBlock>, translatio
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         textAlign = Paint.Align.CENTER
     }
+    // Julian's permanent rule: translation letters never overlap each
+    // other, and the white tape never goes over translation letters
+    // already written. Tape may cover leftover English. So every
+    // block is planned first, reserving the exact bounds its
+    // Portuguese will occupy and shrinking, rewrapping, shifting or
+    // shortening until it disputes no space with an earlier plan;
+    // then ALL tapes are painted, and only then ALL Portuguese on
+    // top. No later tape can erase an earlier translation.
+    val plans = mutableListOf<FireonDrawPlan>()
     blocks.forEachIndexed { i, block ->
-        fireonDrawBlock(
-            canvas, source, block,
-            translations.getOrNull(i)?.trim().orEmpty(), bg, tp,
+        fireonPlanBlock(
+            source, block,
+            translations.getOrNull(i)?.trim().orEmpty(), tp, plans,
         )
+    }
+    plans.forEach { plan ->
+        canvas.save()
+        canvas.clipPath(plan.clipPath)
+        plan.tapes.forEach { (rect, color) ->
+            bg.color = color
+            canvas.drawRect(rect, bg)
+        }
+        canvas.restore()
+    }
+    plans.forEach { plan ->
+        canvas.save()
+        canvas.clipPath(plan.clipPath)
+        tp.textSize = plan.size
+        tp.color = plan.textColor
+        val lineH = plan.size * plan.spacing
+        var y = plan.cy - (plan.lines.size - 1) * lineH / 2 + plan.size * 0.35f
+        for (line in plan.lines) {
+            canvas.drawText(line, plan.cx, y, tp)
+            y += lineH
+        }
+        canvas.restore()
     }
     return out
 }
+
+/** One planned block: its tapes, its clip and its Portuguese bounds. */
+private data class FireonDrawPlan(
+    val tapes: List<Pair<RectF, Int>>,
+    val clipPath: android.graphics.Path,
+    val lines: List<String>,
+    val cx: Float,
+    val cy: Float,
+    val size: Float,
+    val spacing: Float,
+    val textColor: Int,
+    val textBounds: RectF,
+)
 
 /**
  * Inspection/diagnostic overlay. Draws only, on top of the already drawn
@@ -1065,13 +1135,12 @@ private fun fireonSplitTranslation(text: String, parts: List<FireonBlock>): List
     return result
 }
 
-private fun fireonDrawBlock(
-    canvas: Canvas,
+private fun fireonPlanBlock(
     source: Bitmap,
     block: FireonBlock,
     text: String,
-    bg: Paint,
     tp: Paint,
+    plans: MutableList<FireonDrawPlan>,
 ) {
         if (text.isBlank() || text.equals("[IGNORAR]", ignoreCase = true)) return
         // Linked pair: one translation, but each original balloon is drawn
@@ -1085,7 +1154,7 @@ private fun fireonDrawBlock(
                 fireonSplitTranslation(text, block.parts)
             }
             block.parts.forEachIndexed { i, part ->
-                fireonDrawBlock(canvas, source, part, shares[i], bg, tp)
+                fireonPlanBlock(source, part, shares[i], tp, plans)
             }
             return
         }
@@ -1218,25 +1287,93 @@ private fun fireonDrawBlock(
             }
         }
         tp.textSize = size
-        val totalTextH = lines.size * size * spacing
-        val cx = desiredCx.coerceIn(
+        var totalTextH = lines.size * size * spacing
+        fun clampCx(x: Float): Float = x.coerceIn(
             safe.left + widest / 2f,
             maxOf(safe.left + widest / 2f, safe.right - widest / 2f),
         )
-        val cy = desiredCy.coerceIn(
+        fun clampCy(y: Float): Float = y.coerceIn(
             safe.top + totalTextH / 2f,
             maxOf(safe.top + totalTextH / 2f, safe.bottom - totalTextH / 2f),
         )
+        var cx = clampCx(desiredCx)
+        var cy = clampCy(desiredCy)
+
+        // Never overlap translation letters: this plan reserves the
+        // bounds its Portuguese will occupy, and if an earlier plan
+        // already reserved part of that space, this one shifts inside
+        // its own safe interior first, then shrinks, rewraps and
+        // shortens until it fits its own space alone. Covering
+        // leftover English is allowed; covering another translation
+        // is not, in either direction.
+        fun textBoundsAt(x: Float, y: Float): RectF = RectF(
+            x - widest / 2f - 2f, y - totalTextH / 2f - 2f,
+            x + widest / 2f + 2f, y + totalTextH / 2f + 2f,
+        )
+        fun overlapArea(bounds: RectF): Float {
+            var area = 0f
+            for (plan in plans) {
+                val w = minOf(bounds.right, plan.textBounds.right) -
+                    maxOf(bounds.left, plan.textBounds.left)
+                val h = minOf(bounds.bottom, plan.textBounds.bottom) -
+                    maxOf(bounds.top, plan.textBounds.top)
+                if (w > 0f && h > 0f) area += w * h
+            }
+            return area
+        }
+        var attempt = 0
+        while (attempt++ < 28 && overlapArea(textBoundsAt(cx, cy)) > 0f) {
+            var bestX = cx
+            var bestY = cy
+            var bestArea = overlapArea(textBoundsAt(cx, cy))
+            var bestDist = Float.MAX_VALUE
+            for (fx in listOf(0.5f, 0.3f, 0.7f, 0.15f, 0.85f, 0.05f, 0.95f)) {
+                for (fy in listOf(0.5f, 0.3f, 0.7f, 0.15f, 0.85f, 0.05f, 0.95f)) {
+                    val candX = clampCx(safe.left + safe.width() * fx)
+                    val candY = clampCy(safe.top + safe.height() * fy)
+                    val area = overlapArea(textBoundsAt(candX, candY))
+                    val dist = kotlin.math.abs(candX - desiredCx) +
+                        kotlin.math.abs(candY - desiredCy)
+                    if (area < bestArea ||
+                        (area == 0f && bestArea == 0f && dist < bestDist)
+                    ) {
+                        bestX = candX
+                        bestY = candY
+                        bestArea = area
+                        bestDist = dist
+                    }
+                }
+            }
+            cx = bestX
+            cy = bestY
+            if (bestArea == 0f) break
+            val shortened = fireonShorten(display)
+            when {
+                size > 7f -> size = maxOf(6f, size * 0.85f)
+                shortened != display && shortened.isNotBlank() ->
+                    display = shortened
+                size > 4f -> size = maxOf(4f, size * 0.85f)
+                else -> break
+            }
+            tp.textSize = size
+            lines = wrapText(display, tp, textW)
+            widest = lines.maxOfOrNull { tp.measureText(it) } ?: 0f
+            totalTextH = lines.size * size * spacing
+            cx = clampCx(cx)
+            cy = clampCy(cy)
+        }
+        val textBounds = textBoundsAt(cx, cy)
 
         val luminance = (0.299 * Color.red(bgColor) + 0.587 * Color.green(bgColor) +
             0.114 * Color.blue(bgColor)) / 255.0
-        tp.color = if (luminance < 0.45) Color.WHITE else Color.BLACK
+        val textColor = if (luminance < 0.45) Color.WHITE else Color.BLACK
 
-        // Paint tapes and Portuguese under one rigid clip: the safe
+        // Tapes and Portuguese share one rigid clip: the safe
         // interior with its margin. Round balloons keep their round
         // clip; they are never turned into rectangles, and text can no
-        // longer be drawn outside its tape or balloon.
-        canvas.save()
+        // longer be drawn outside its tape or balloon. The plan is
+        // only recorded here; painting happens in two phases in
+        // fireonDrawTranslations, all tapes before all Portuguese.
         val clipPath = android.graphics.Path()
         when {
             reliable && oval ->
@@ -1249,15 +1386,12 @@ private fun fireonDrawBlock(
             )
             else -> clipPath.addRect(safe, android.graphics.Path.Direction.CW)
         }
-        canvas.clipPath(clipPath)
-        tapes.forEach { (rect, color) -> bg.color = color; canvas.drawRect(rect, bg) }
-        val lineH = size * spacing
-        var y = cy - (lines.size - 1) * lineH / 2 + size * 0.35f
-        for (line in lines) {
-            canvas.drawText(line, cx, y, tp)
-            y += lineH
-        }
-        canvas.restore()
+        plans.add(
+            FireonDrawPlan(
+                tapes, clipPath, lines, cx, cy, size, spacing,
+                textColor, textBounds,
+            ),
+        )
 }
 
 
@@ -1278,7 +1412,7 @@ private fun fireonResidualTapes(
     fill: Int,
     lineHeight: Float,
 ): List<RectF> {
-    val inset = maxOf(6f, minOf(balloon.width(), balloon.height()) * 0.05f)
+    val inset = maxOf(3f, minOf(balloon.width(), balloon.height()) * 0.025f)
     val interior = RectF(
         balloon.left + inset, balloon.top + inset,
         balloon.right - inset, balloon.bottom - inset,
@@ -1356,8 +1490,8 @@ private fun fireonResidualTapes(
         val density = if (bandW > 0f) count / (bandW * bandH) else 0f
         val borderBand = bandW > interior.width() * 0.9f &&
             bandH < lineHeight * 0.45f
-        if (bandH >= 3f && bandH <= lineHeight * 1.8f && bandW >= 4f &&
-            density >= 0.035f && !borderBand
+        if (bandH >= 3f && bandH <= lineHeight * 2.2f && bandW >= 4f &&
+            density >= 0.025f && !borderBand
         ) {
             val rect = RectF(
                 minX - 2f, top + row - 2f,
@@ -1388,8 +1522,8 @@ private fun fireonTapeRect(
     fill: Int,
 ): RectF {
     val h = line.height().toFloat().coerceAtLeast(1f)
-    val padX = (h * 0.22f).coerceIn(3f, 12f)
-    val padY = (h * 0.26f).coerceIn(3f, 12f)
+    val padX = (h * 0.22f).coerceIn(3f, 16f)
+    val padY = (h * 0.26f).coerceIn(3f, 16f)
     val rect = if (narration) {
         val inset = maxOf(3f, minOf(balloon.width(), balloon.height()) * 0.02f)
         RectF(
@@ -1419,7 +1553,7 @@ private fun fireonTapeRect(
         return rect
     }
 
-    val inset = maxOf(4f, minOf(balloon.width(), balloon.height()) * 0.04f)
+    val inset = maxOf(2.5f, minOf(balloon.width(), balloon.height()) * 0.02f)
     val interior = RectF(
         balloon.left + inset, balloon.top + inset,
         balloon.right - inset, balloon.bottom - inset,
@@ -1433,8 +1567,8 @@ private fun fireonTapeRect(
     // Wide enough along the line to reach a word fragment the OCR box
     // cut off, still only within this line band and the proven interior.
     val search = RectF(
-        line.left - maxOf(24f, h * 2.2f), line.top - maxOf(5f, h * 0.45f),
-        line.right + maxOf(24f, h * 2.2f), line.bottom + maxOf(5f, h * 0.45f),
+        line.left - maxOf(24f, h * 2.2f), line.top - maxOf(7f, h * 0.6f),
+        line.right + maxOf(24f, h * 2.2f), line.bottom + maxOf(7f, h * 0.6f),
     )
     if (!search.intersect(interior)) return rect
     val fr = Color.red(fill)
@@ -1491,9 +1625,9 @@ private fun fireonTapeRect(
         rect.union(
             RectF(
                 maxOf(minX - 2f, line.left - maxOf(20f, h * 2f)),
-                maxOf(minY - 2f, line.top - h * 0.5f),
+                maxOf(minY - 2f, line.top - h * 0.65f),
                 minOf(maxX + 3f, line.right + maxOf(20f, h * 2f)),
-                minOf(maxY + 3f, line.bottom + h * 0.5f),
+                minOf(maxY + 3f, line.bottom + h * 0.65f),
             ),
         )
     }
@@ -1779,10 +1913,20 @@ private fun fireonClassifyUncached(
     if (creditPattern.containsMatchIn(lower)) {
         return FireonClassification("letreiro", null, false)
     }
-    // Title-sized letters are lettering however they are framed.
-    if (block.lineHeight > pageW * 0.065f && words.size <= 8) {
+    // Page footer with a site address is lettering, never speech, so
+    // the arte verification below can safely force real small speech.
+    if (lower.contains("readcomic") || lower.contains("free comics") ||
+        lower.contains("read more") ||
+        Regex("\\b[\\p{L}0-9-]+\\.(com|to|net|org)\\b").containsMatchIn(lower)
+    ) {
         return FireonClassification("letreiro", null, false)
     }
+    // Title-sized letters are lettering only when no closed balloon
+    // border proves them speech: a stylized shout balloon like THIS
+    // IS SO FUN has huge letters inside an irregular closed border
+    // and is fala, while a title in a straight rectangle and a bare
+    // sound effect like WHMMP have no such circuit and stay original.
+    val titleSized = block.lineHeight > pageW * 0.065f && words.size <= 8
     // A short sound inside a balloon or box is still lettering: it stays
     // original and is never forced or marked failed for its size.
     val earlySoundWords = setOf(
@@ -1803,7 +1947,7 @@ private fun fireonClassifyUncached(
         return FireonClassification("letreiro", null, false)
     }
     val narrationBounds = fireonDetectNarrationBox(bitmap, block)
-    if (narrationBounds != null) {
+    if (narrationBounds != null && !titleSized) {
         return FireonClassification("caixa", narrationBounds, false)
     }
     val (traced, residuals) = fireonTraceBorder(bitmap, block.box)
@@ -1814,8 +1958,21 @@ private fun fireonClassifyUncached(
         traced.top <= block.box.top + 10 && traced.bottom >= block.box.bottom - 10
     ) {
         val (ovalRes, squareRes, _) = residuals
+        // Title-sized letters inside a straight narration rectangle
+        // are a title, not a stylized balloon: the traced circuit
+        // fits the square model almost exactly there. An irregular
+        // or curved circuit is a shout balloon and translates whole.
+        if (titleSized && narrationBounds != null && squareRes < 0.07f) {
+            return FireonClassification("letreiro", null, false)
+        }
         val oval = squareRes - ovalRes > 0.03f
         return FireonClassification("fala", traced, oval)
+    }
+    if (titleSized) {
+        return FireonClassification("letreiro", null, false)
+    }
+    if (narrationBounds != null) {
+        return FireonClassification("caixa", narrationBounds, false)
     }
     // Closed-circuit fallback: colour expansion stopped by a dark circuit
     // around light fill is a balloon even when ray tracing missed a thin

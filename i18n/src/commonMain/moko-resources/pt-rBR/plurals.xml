@@ -90,4 +90,19 @@
         <item quantity="many">Em %1$d dias</item>
         <item quantity="other">Em breve</item>
     </plurals>
+    <plurals name="reader_finale_chapters">
+        <item quantity="one">%1$d capítulo</item>
+        <item quantity="many">%1$d capítulos</item>
+        <item quantity="other">%1$d capítulos</item>
+    </plurals>
+    <plurals name="reader_finale_days_on_shelf">
+        <item quantity="one">na sua estante há %1$d dia</item>
+        <item quantity="many">na sua estante há %1$d dias</item>
+        <item quantity="other">na sua estante há %1$d dias</item>
+    </plurals>
+    <plurals name="pref_pages">
+        <item quantity="one">1 página</item>
+        <item quantity="many">%1$s páginas</item>
+        <item quantity="other">%1$s páginas</item>
+    </plurals>
 </resources>

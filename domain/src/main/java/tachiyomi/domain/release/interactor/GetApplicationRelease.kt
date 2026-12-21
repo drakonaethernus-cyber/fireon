@@ -68,6 +68,10 @@ class GetApplicationRelease(
     ): Boolean {
         // Removes prefixes like "r" or "v"
         val newVersion = versionTag.replace("[^\\d.]".toRegex(), "")
+        // Fireon publishes a rolling "fireon-latest" release with no
+        // numeric version in the tag: that is not a versioned update
+        // prompt, and parsing it as one would crash the check.
+        if (newVersion.isBlank() || newVersion.all { it == '.' }) return false
         return if (isPreview) {
             // Preview builds: based on releases in "tachiyomiorg/tachiyomi-preview" repo
             // tagged as something like "r1234"
@@ -77,8 +81,8 @@ class GetApplicationRelease(
             // tagged as something like "v0.1.2"
             val oldVersion = versionName.replace("[^\\d.]".toRegex(), "")
 
-            val newSemVer = newVersion.split(".").map { it.toInt() }
-            val oldSemVer = oldVersion.split(".").map { it.toInt() }
+            val newSemVer = newVersion.split(".").map { it.toIntOrNull() ?: 0 }
+            val oldSemVer = oldVersion.split(".").map { it.toIntOrNull() ?: 0 }
 
             // Compare per segment; a missing segment counts as 0 so tags with fewer/more
             // parts than the local version ("v0.61" vs local "0.60.4") never index out

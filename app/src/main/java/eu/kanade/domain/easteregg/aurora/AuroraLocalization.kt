@@ -24,7 +24,11 @@ object AuroraLocalization {
     fun auroraDisplayTitle(payloadTitle: String?, achievementTitle: String?, isEnglish: Boolean): String {
         if (!payloadTitle.isNullOrBlank()) return payloadTitle
         if (achievementTitle.isNullOrBlank() || achievementTitle == "???") {
-            return if (isEnglish) "Heart of Aurora" else "Сердце Авроры"
+            return when {
+                Locale.getDefault().language == "pt" -> "Coração da Aurora"
+                isEnglish -> "Heart of Aurora"
+                else -> "Сердце Авроры"
+            }
         }
         return achievementTitle
     }
@@ -35,8 +39,8 @@ object AuroraLocalization {
      */
     fun localized(ru: String?, en: String?): String? {
         val selected = localized(ru, en, isEnglish())
-        return if (Locale.getDefault().language == "es") {
-            translate(selected, "es")
+        return if (Locale.getDefault().language in setOf("es", "pt")) {
+            translate(selected, Locale.getDefault().language)
         } else {
             selected
         }
@@ -105,6 +109,38 @@ object AuroraLocalization {
         "AURORA ECHO" to "ECO DE AURORA",
     )
 
+    private val PORTUGUESE_UI_KEYS: Map<String, String> = mapOf(
+        "Heart of Aurora" to "Coração da Aurora",
+        "Сердце Авроры" to "Coração da Aurora",
+        "Echo I — Insomnia" to "Eco I — Insônia",
+        "Echo II — Landmark" to "Eco II — Marco",
+        "Aurora Echo" to "Eco da Aurora",
+        "Call of Aurora" to "Chamado da Aurora",
+        "AURORA CODEX" to "CÓDICE DA AURORA",
+        "The Call" to "O chamado",
+        "Echo" to "Eco",
+        "The Letter" to "A carta",
+        "Relive the Manifestation" to "Reviva a manifestação",
+        "Save to Heart" to "Guardar no coração",
+        "if words are powerless — hold the riddle" to "se as palavras não bastam, segure o enigma",
+        "Replay the echo" to "Reproduzir o eco de novo",
+        "Aurora noticed you at this hour..." to "A Aurora reparou em você nesta hora...",
+        "Some boundaries are thinner than others." to "Algumas fronteiras são mais finas que outras.",
+        "Hidden by the aurora" to "Escondido pela aurora",
+        "Северное сияние помнит тех, кто не спит." to "A aurora boreal lembra de quem não dorme.",
+        "Aurora Keeper" to "Guardião da Aurora",
+        "Хранитель Авроры" to "Guardião da Aurora",
+        "CONSTELLATION" to "CONSTELAÇÃO",
+        "the thread is thin — slower" to "o fio é fino — mais devagar",
+        "touch the stars, one by one" to "toque as estrelas, uma por uma",
+        "join the stars with one thread" to "una as estrelas com um só fio",
+        "Anew" to "Começar de novo",
+        "Seal" to "Selar",
+        "weave with a thread" to "tecer com um fio",
+        "touch one by one" to "tocar uma por uma",
+        "AURORA ECHO" to "ECO DA AURORA",
+    )
+
     fun translate(text: String?): String? = translate(text, Locale.getDefault().language)
 
     /**
@@ -114,10 +150,11 @@ object AuroraLocalization {
     internal fun translate(text: String?, languageCode: String): String? {
         if (text == null) return null
         if (languageCode == "ru") return text
-        if (languageCode == "es") {
+        if (languageCode == "es" || languageCode == "pt") {
             val key = text.trim()
             val english = UI_KEYS[key] ?: key
-            return SPANISH_UI_KEYS[english] ?: SPANISH_UI_KEYS[key] ?: text
+            val table = if (languageCode == "pt") PORTUGUESE_UI_KEYS else SPANISH_UI_KEYS
+            return table[english] ?: table[key] ?: text
         }
         return UI_KEYS[text.trim()] ?: text
     }
@@ -134,6 +171,7 @@ object AuroraLocalization {
         return when (languageCode) {
             "ru" -> "Открыта тема: $themeName"
             "es" -> "Tema desbloqueado: $themeName"
+            "pt" -> "Tema desbloqueado: $themeName"
             else -> "Theme unlocked: $themeName"
         }
     }

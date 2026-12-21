@@ -33,7 +33,7 @@ class CrashLogUtil(
 
     suspend fun dumpLogs(exception: Throwable? = null) = withNonCancellableContext {
         try {
-            val file = context.createFileInCacheDir("tadami_crash_logs.txt")
+            val file = context.createFileInCacheDir("fireon_crash_logs.txt")
 
             file.writeText(getDebugInfo() + "\n\n")
 
@@ -53,7 +53,7 @@ class CrashLogUtil(
             getAnimeExtensionsInfo()?.let { file.appendText("$it\n\n") }
             exception?.let { file.appendText("$it\n\n") }
 
-            val logcatFile = context.createFileInCacheDir("tadami_logcat_dump.tmp")
+            val logcatFile = context.createFileInCacheDir("fireon_logcat_dump.tmp")
             dumpLogcat(logcatFile)
 
             if (logcatFile.exists() && logcatFile.length() > 0) {

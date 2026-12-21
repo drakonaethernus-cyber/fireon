@@ -636,9 +636,10 @@ private fun aboutFooterLinkLabel(label: AboutFooterLinkLabel): String = when (la
     AboutFooterLinkLabel.Website -> stringResource(MR.strings.website)
     AboutFooterLinkLabel.Discord -> "Discord"
     AboutFooterLinkLabel.GitHub -> "GitHub"
+    AboutFooterLinkLabel.Fireon -> "Fireon"
     AboutFooterLinkLabel.Tadami -> "Tadami"
-    AboutFooterLinkLabel.TelegramChannel -> "Telegram Channel"
-    AboutFooterLinkLabel.TelegramGroup -> "Telegram Group"
+    AboutFooterLinkLabel.TelegramChannel -> "Canal no Telegram"
+    AboutFooterLinkLabel.TelegramGroup -> "Grupo no Telegram"
 }
 
 private fun aboutFooterLinkIcon(icon: AboutFooterLinkIcon) = when (icon) {
@@ -651,6 +652,16 @@ private fun aboutFooterLinkIcon(icon: AboutFooterLinkIcon) = when (icon) {
 
 internal fun buildAboutFooterSections(): List<AboutFooterLinkSection> {
     return listOf(
+        AboutFooterLinkSection(
+            title = "Fireon",
+            links = listOf(
+                AboutFooterLink(
+                    label = AboutFooterLinkLabel.Fireon,
+                    icon = AboutFooterLinkIcon.Github,
+                    url = "https://github.com/drakonaethernus-cyber/fireon",
+                ),
+            ),
+        ),
         AboutFooterLinkSection(
             title = "Aniyomi",
             links = listOf(
@@ -709,6 +720,7 @@ internal enum class AboutFooterLinkLabel {
     Website,
     Discord,
     GitHub,
+    Fireon,
     Tadami,
     TelegramChannel,
     TelegramGroup,

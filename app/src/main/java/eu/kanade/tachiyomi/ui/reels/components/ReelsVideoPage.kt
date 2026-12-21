@@ -254,7 +254,7 @@ fun ReelsVideoPage(
     onToggleLandscapeVolumeGesture: () -> Unit = {},
     onToggleLandscapePullUpSeek: () -> Unit = {},
     onUnmuteIfMuted: () -> Unit = {},
-    sourceName: String = "Tadami Feed",
+    sourceName: String = "Fireon Feed",
     feedSectionLabel: String? = null,
     sourceBadgeName: String? = null,
     sourceBadgeIcon: ImageBitmap? = null,

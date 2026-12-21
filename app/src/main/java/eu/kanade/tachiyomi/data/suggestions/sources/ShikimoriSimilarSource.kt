@@ -43,7 +43,7 @@ class ShikimoriSimilarSource(
     private val json by lazy { Injekt.get<Json>() }
 
     private val headers = Headers.Builder()
-        .add("User-Agent", "Tadami/1.0 (Android; discovery-suggestions)")
+        .add("User-Agent", "Fireon/1.0 (Android; discovery-suggestions)")
         .build()
 
     private val endpoint = when (mediaType) {

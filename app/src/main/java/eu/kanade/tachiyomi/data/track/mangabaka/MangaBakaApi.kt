@@ -51,9 +51,9 @@ class MangaBakaApi(
             .header(
                 "User-Agent",
                 buildString {
-                    append("Tadami/v${BuildConfig.VERSION_NAME} ")
+                    append("Fireon/v${BuildConfig.VERSION_NAME} ")
                     append("(${BuildConfig.APPLICATION_ID} ${BuildConfig.COMMIT_SHA}) ")
-                    append("(Android) (https://github.com/andarcanum/Tadami-Aniyomi-fork)")
+                    append("(Android) (https://github.com/drakonaethernus-cyber/fireon)")
                 },
             )
             .build()
