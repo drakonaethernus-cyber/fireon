@@ -67,11 +67,11 @@ fun fireonCacheFile(context: Context, sourcePath: String): File {
 fun fireonTranslatedCacheFile(context: Context, path: String): File =
     fireonCacheFile(
         context,
-        path + (if (FireonTranslatorPrefs.offline(context)) "#offline" else "#online") + "#shape3",
+        path + (if (FireonTranslatorPrefs.offline(context)) "#offline" else "#online") + "#shape3linked1",
     )
 
 fun fireonLoadingCacheFile(context: Context, path: String): File =
-    fireonCacheFile(context, path + "#loading#shape3")
+    fireonCacheFile(context, path + "#loading#shape3linked1")
 
 /**
  * Loading version of a page: same art, every balloon covered in its own
@@ -181,7 +181,7 @@ suspend fun fireonOcr(bitmap: Bitmap): List<FireonBlock> {
     } else {
         raw
     }
-    return fireonGroupBlocks(scaled)
+    return fireonMergeLinkedBubbles(bitmap, fireonGroupBlocks(scaled))
 }
 
 /**
@@ -211,6 +211,57 @@ fun fireonGroupBlocks(raw: List<FireonBlock>): List<FireonBlock> {
             group.map { it.lineHeight }.average().toFloat(),
         )
     }
+}
+
+/**
+ * Linked bubbles as one, only when one bubble actually interrupts the
+ * other: the traced closed black borders of the two balloons overlap
+ * substantially, one eating a piece of the other, as in a speech split
+ * across two joined bubbles. Those become a single block, one cover and
+ * one translation, instead of two covers fighting over the shared piece.
+ * Bubbles that merely sit near each other, with borders that do not
+ * interrupt, stay separate exactly as before. When a border cannot be
+ * traced, nothing merges: interruption has to be proven, not guessed.
+ */
+fun fireonMergeLinkedBubbles(bitmap: Bitmap, blocks: List<FireonBlock>): List<FireonBlock> {
+    if (blocks.size < 2) return blocks
+    val bounds = blocks.map { fireonTraceBorder(bitmap, it.box).first }
+    val parent = IntArray(blocks.size) { it }
+    fun root(i: Int): Int {
+        var r = i
+        while (parent[r] != r) r = parent[r]
+        return r
+    }
+    for (i in blocks.indices) {
+        val a = bounds[i] ?: continue
+        for (j in i + 1 until blocks.size) {
+            val b = bounds[j] ?: continue
+            val overlapW = minOf(a.right, b.right) - maxOf(a.left, b.left)
+            val overlapH = minOf(a.bottom, b.bottom) - maxOf(a.top, b.top)
+            if (overlapW <= 0f || overlapH <= 0f) continue
+            val minW = minOf(a.width(), b.width()).coerceAtLeast(1f)
+            val minH = minOf(a.height(), b.height()).coerceAtLeast(1f)
+            val minArea = minOf(a.width() * a.height(), b.width() * b.height())
+                .coerceAtLeast(1f)
+            val interrupts = overlapW > minW * 0.30f &&
+                overlapH > minH * 0.20f &&
+                overlapW * overlapH > minArea * 0.12f
+            if (interrupts) parent[root(j)] = root(i)
+        }
+    }
+    val groups = blocks.indices.groupBy { root(it) }.values
+    if (groups.size == blocks.size) return blocks
+    return groups.map { indices ->
+        val group = indices.map { blocks[it] }
+            .sortedWith(compareBy({ it.box.top }, { it.box.left }))
+        if (group.size == 1) return@map group[0]
+        val union = group.fold(Rect(group[0].box)) { acc, b -> acc.union(b.box); acc }
+        FireonBlock(
+            group.joinToString(" ") { it.text },
+            union,
+            group.map { it.lineHeight }.average().toFloat(),
+        )
+    }.sortedWith(compareBy({ it.box.top }, { it.box.left }))
 }
 
 class FireonApiException(val code: Int, val detail: String) :
