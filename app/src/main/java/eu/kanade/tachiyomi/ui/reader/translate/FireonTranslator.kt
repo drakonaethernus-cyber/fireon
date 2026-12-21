@@ -67,11 +67,11 @@ fun fireonCacheFile(context: Context, sourcePath: String): File {
 fun fireonTranslatedCacheFile(context: Context, path: String): File =
     fireonCacheFile(
         context,
-        path + (if (FireonTranslatorPrefs.offline(context)) "#offline" else "#online") + "#shape4",
+        path + (if (FireonTranslatorPrefs.offline(context)) "#offline" else "#online") + "#shape5",
     )
 
 fun fireonLoadingCacheFile(context: Context, path: String): File =
-    fireonCacheFile(context, path + "#loading#shape4")
+    fireonCacheFile(context, path + "#loading#shape5")
 
 /**
  * Loading version of a page: same art, every balloon covered in its own
@@ -366,7 +366,17 @@ fun fireonTranslateTexts(context: Context, texts: List<String>): List<String> {
 
 
 /** One detected balloon: bounds, shape and its own fill color. */
-private data class FireonBalloon(val bounds: RectF, val oval: Boolean, val fill: Int)
+private data class FireonBalloon(
+    val bounds: RectF, val oval: Boolean, val fill: Int,
+    // Exact interior scanlines from the flood fill: for each row starting
+    // at maskTop, the leftmost and rightmost interior pixel. Painting
+    // these erases every original letter inside the balloon, respects
+    // the bite where a neighbour balloon eats into this one, and never
+    // grows beyond the black border circuit.
+    val maskTop: Int = 0,
+    val maskLeft: IntArray = IntArray(0),
+    val maskRight: IntArray = IntArray(0),
+)
 
 fun fireonDrawTranslations(source: Bitmap, blocks: List<FireonBlock>, translations: List<String>): Bitmap {
     val out = source.copy(Bitmap.Config.ARGB_8888, true)
@@ -386,37 +396,10 @@ fun fireonDrawTranslations(source: Bitmap, blocks: List<FireonBlock>, translatio
         if (text.equals(block.text, ignoreCase = true)) return@forEachIndexed
         jobs.add(Job(block, text, fireonFloodBalloon(source, block.box)))
     }
-    // Neighbouring balloons must never cover each other: shrink overlapping
-    // bounds toward their own text centre until they separate. The floor is
-    // the text box plus a small pad, so letters are always covered.
-    repeat(24) {
-        var moved = false
-        for (a in jobs.indices) for (b in a + 1 until jobs.size) {
-            val ba = jobs[a].balloon.bounds
-            val bb = jobs[b].balloon.bounds
-            val overlapX = minOf(ba.right, bb.right) - maxOf(ba.left, bb.left)
-            val overlapY = minOf(ba.bottom, bb.bottom) - maxOf(ba.top, bb.top)
-            if (overlapX <= 2f || overlapY <= 2f) continue
-            // Only real area overlap counts; touching edges are fine.
-            val area = overlapX * overlapY
-            val smaller = minOf(ba.width() * ba.height(), bb.width() * bb.height())
-            if (area < smaller * 0.04f) continue
-            moved = true
-            for (job in listOf(jobs[a], jobs[b])) {
-                val r = job.balloon.bounds
-                val cx = job.block.box.centerX().toFloat()
-                val cy = job.block.box.centerY().toFloat()
-                val minW = job.block.box.width() + 14f
-                val minH = job.block.box.height() + 12f
-                val nw = maxOf(minW, r.width() * 0.94f)
-                val nh = maxOf(minH, r.height() * 0.94f)
-                job.balloon = job.balloon.copy(
-                    bounds = RectF(cx - nw / 2, cy - nh / 2, cx + nw / 2, cy + nh / 2),
-                )
-            }
-        }
-        if (!moved) return@repeat
-    }
+    // No shrinking: each cover paints only its own detected interior,
+    // so balloons that overlap in the original drawing keep exactly
+    // their visible portion, bite included, and never invade a
+    // neighbour beyond what the artist drew.
     for (job in jobs) {
         val block = job.block
         val text = job.text
@@ -456,8 +439,31 @@ fun fireonDrawTranslations(source: Bitmap, blocks: List<FireonBlock>, translatio
         // Paint exactly the detected interior: the original black border
         // stays visible around the cover, so the balloon keeps its own
         // outline, size and shape. No growth beyond the border.
-        if (oval) {
+        if (job.balloon.maskLeft.isNotEmpty()) {
+            // Erase the whole interior scanline by scanline, letters
+            // included, even where the Portuguese is shorter than the
+            // original. Rows through the original text box are widened
+            // to the full text width so no letter fragment survives at
+            // the edges.
+            for (row in job.balloon.maskLeft.indices) {
+                var l = job.balloon.maskLeft[row]
+                var r = job.balloon.maskRight[row]
+                if (l > r) continue
+                val y = job.balloon.maskTop + row
+                if (y in block.box.top..block.box.bottom) {
+                    l = minOf(l, block.box.left - 2)
+                    r = maxOf(r, block.box.right + 2)
+                }
+                canvas.drawRect(l.toFloat(), y.toFloat(), r + 1f, y + 1f, bg)
+            }
+        } else if (oval) {
             canvas.drawOval(balloon, bg)
+            // Fallback shape may not cover letter corners: erase the
+            // original text box too.
+            canvas.drawRect(
+                block.box.left - 3f, block.box.top - 3f,
+                block.box.right + 3f, block.box.bottom + 3f, bg,
+            )
         } else {
             val radius = minOf(balloon.width(), balloon.height()) * 0.05f
             canvas.drawRoundRect(balloon, radius, radius, bg)
@@ -577,6 +583,8 @@ private fun fireonFloodBalloon(source: Bitmap, box: Rect): FireonBalloon {
     var minY = Int.MAX_VALUE; var maxY = Int.MIN_VALUE
     var count = 0
     var touchesWindowEdge = false
+    val rowLeft = IntArray(winH) { Int.MAX_VALUE }
+    val rowRight = IntArray(winH) { Int.MIN_VALUE }
     val fillSamples = mutableListOf<Int>()
     while (queue.isNotEmpty()) {
         val idx = queue.removeFirst()
@@ -588,6 +596,9 @@ private fun fireonFloodBalloon(source: Bitmap, box: Rect): FireonBalloon {
         if (y < minY) minY = y
         if (y > maxY) maxY = y
         if (x == winL || x == winR || y == winT || y == winB) touchesWindowEdge = true
+        val rowIdx = y - winT
+        if (x < rowLeft[rowIdx]) rowLeft[rowIdx] = x
+        if (x > rowRight[rowIdx]) rowRight[rowIdx] = x
         if (count % 37 == 0) fillSamples.add(pixels[idx])
         enqueue(x + 1, y); enqueue(x - 1, y); enqueue(x, y + 1); enqueue(x, y - 1)
     }
@@ -613,10 +624,17 @@ private fun fireonFloodBalloon(source: Bitmap, box: Rect): FireonBalloon {
         Color.rgb(seedR, seedG, seedB)
     }
     // Bounds are the interior itself; expand by 1px to meet the border.
+    val maskRows = (minY..maxY).map { y ->
+        val l = rowLeft[y - winT]; val r = rowRight[y - winT]
+        if (l == Int.MAX_VALUE) -1 to -2 else l to r
+    }
     return FireonBalloon(
         RectF(minX - 1f, minY - 1f, maxX + 2f, maxY + 2f),
         oval = oval,
         fill = fill,
+        maskTop = minY,
+        maskLeft = maskRows.map { it.first }.toIntArray(),
+        maskRight = maskRows.map { it.second }.toIntArray(),
     )
 }
 
