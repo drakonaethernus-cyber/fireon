@@ -75,11 +75,11 @@ fun fireonCacheFile(context: Context, sourcePath: String): File {
 fun fireonTranslatedCacheFile(context: Context, path: String): File =
     fireonCacheFile(
         context,
-        path + (if (FireonTranslatorPrefs.offline(context)) "#offline" else "#online") + "#tape1linked1",
+        path + (if (FireonTranslatorPrefs.offline(context)) "#offline" else "#online") + "#geo2linked1",
     )
 
 fun fireonLoadingCacheFile(context: Context, path: String): File =
-    fireonCacheFile(context, path + "#loading#tape1linked1")
+    fireonCacheFile(context, path + "#loading#geo2linked1")
 
 /**
  * Loading version of a page: same art, every balloon with loading dots
@@ -406,9 +406,11 @@ fun fireonTranslateTexts(context: Context, texts: List<String>): List<String> {
     val base = FireonTranslatorPrefs.baseUrl(context).trimEnd('/')
     val model = FireonTranslatorPrefs.model(context)
     val numbered = texts.mapIndexed { i, t -> "${i + 1}. $t" }.joinToString("\n")
-    val prompt = "Traduza cada fala numerada de HQ para português brasileiro natural e curto, " +
-        "para caber no balão, mantendo tom e nomes. Se for letreiro de loja, placa, logo ou " +
-        "efeito sonoro, responda só [IGNORAR]. Responda só as linhas numeradas, sem aspas.\n\n$numbered"
+    val prompt = "Traduza cada fala numerada de HQ para português brasileiro natural e o mais " +
+        "curto possível, para caber no mesmo balão sem crescer, mantendo tom e nomes. " +
+        "Se a tradução ficar longa, encurte preservando o significado. Se for letreiro, placa, " +
+        "logo, título ou efeito sonoro (onomatopeia), responda só [IGNORAR]. " +
+        "Responda só as linhas numeradas, sem aspas.\n\n$numbered"
     val content = try {
         fireonChatWithRetry(base, key, model, prompt)
     } catch (e: FireonApiException) {
@@ -454,64 +456,97 @@ fun fireonDrawTranslations(source: Bitmap, blocks: List<FireonBlock>, translatio
         val text = translations.getOrNull(i)?.trim().orEmpty()
         if (text.isBlank() || text.equals("[IGNORAR]", ignoreCase = true)) return@forEachIndexed
         if (text.equals(block.text, ignoreCase = true)) return@forEachIndexed
+        // Lettering and sound effects are not speech: leave the original
+        // art untouched instead of painting giant translated text over it.
+        if (fireonIsLettering(source, block)) return@forEachIndexed
 
         // Original balloon limits, only as a clip so tape can never jump
         // outside the balloon over the panel, art or faces.
         val sampledBg = fireonSampleBackground(source, block.box)
         val (balloon, oval) = fireonDetectBalloon(source, block.box, sampledBg)
-        val bgColor = fireonSampleFillInside(source, block.box)
-            ?: fireonSampleInsideBorder(source, balloon) ?: sampledBg
         val reliable = balloon.width() <= block.box.width() * 2.2f &&
             balloon.height() <= block.box.height() * 2.6f &&
             balloon.left <= block.box.left && balloon.right >= block.box.right &&
             balloon.top <= block.box.top && balloon.bottom >= block.box.bottom
+        // Square narration box: traced square border hugging the text.
+        // Speech balloon: oval. No reliable border: text straight on art.
+        val narration = reliable && !oval
 
-        // One tape per original line of words, tight on the letters: the
-        // line's own height and width, plus at most 2px so no letter edge
-        // survives. Nothing taller or wider than needed.
         val lineBoxes = block.lines.filter { it.width() > 0 && it.height() > 0 }
             .ifEmpty { listOf(block.box) }
-        val tapes = lineBoxes.map { line ->
+
+        // Tape per original line, tight on the letters. Narration boxes get
+        // each tape widened to the full inner width of the box, line by
+        // line, so no English fragment survives at the edges, still never
+        // leaving the box. Speech keeps the tight tape that already works.
+        // Text on art gets the minimum tight tape, colored per line from
+        // the background right around that line's letters.
+        val tapes: List<Pair<RectF, Int>> = lineBoxes.map { line ->
             val pad = minOf(2f, line.height() * 0.04f)
-            RectF(
-                line.left - pad, line.top - pad,
-                line.right + pad, line.bottom + pad,
-            )
+            val rect = if (narration) {
+                val inset = maxOf(3f, minOf(balloon.width(), balloon.height()) * 0.02f)
+                RectF(
+                    balloon.left + inset, line.top - pad,
+                    balloon.right - inset, line.bottom + pad,
+                )
+            } else {
+                RectF(line.left - pad, line.top - pad, line.right + pad, line.bottom + pad)
+            }
+            val color = if (reliable) {
+                fireonSampleFillInside(source, block.box)
+                    ?: fireonSampleInsideBorder(source, balloon) ?: sampledBg
+            } else {
+                fireonSampleAroundLine(source, line)
+            }
+            rect to color
         }
+        val bgColor = tapes.first().second
 
         // The Portuguese adapts to the space the original lines occupy:
-        // widest original line and the full span of the lines. Rewrap,
-        // shrink the font gradually, tighten spacing. Never a bigger tape.
-        val textW = lineBoxes.maxOf { it.width() }.toFloat()
+        // widest original line (or the narration box inner width) and the
+        // full span of the lines. Rewrap, shrink the font gradually,
+        // tighten spacing, and as a last resort shorten the text itself.
+        // The balloon never grows and is never deformed.
+        val textW = if (narration) {
+            (balloon.width() * 0.92f).coerceAtLeast(lineBoxes.maxOf { it.width() }.toFloat())
+        } else {
+            lineBoxes.maxOf { it.width() }.toFloat()
+        }
         val textH = block.box.height().toFloat()
-        val cx = lineBoxes.sumOf { it.exactCenterX().toDouble() * it.width() } /
-            lineBoxes.sumOf { it.width() }.coerceAtLeast(1)
+        val cx = if (narration) {
+            balloon.centerX().toDouble()
+        } else {
+            lineBoxes.sumOf { it.exactCenterX().toDouble() * it.width() } /
+                lineBoxes.sumOf { it.width() }.coerceAtLeast(1)
+        }
         val cy = block.box.exactCenterY()
         val minSize = maxOf(8f, block.lineHeight * 0.38f)
         var size = block.lineHeight.coerceIn(minSize, 90f)
         var spacing = 1.08f
+        var display = text
         var lines: List<String>
         while (true) {
             tp.textSize = size
-            lines = wrapText(text, tp, textW)
+            lines = wrapText(display, tp, textW)
             val neededH = lines.size * size * spacing
             val widest = lines.maxOfOrNull { tp.measureText(it) } ?: 0f
             if (neededH <= textH && widest <= textW) break
             when {
                 size > minSize -> size = maxOf(minSize, size - 1.5f)
                 spacing > 0.95f -> spacing -= 0.04f
+                display.length > 24 -> display = fireonShorten(display)
                 else -> break
             }
         }
         tp.textSize = size
 
-        bg.color = bgColor
         val luminance = (0.299 * Color.red(bgColor) + 0.587 * Color.green(bgColor) +
             0.114 * Color.blue(bgColor)) / 255.0
         tp.color = if (luminance < 0.45) Color.WHITE else Color.BLACK
 
         // Paint only the tapes, clipped to the balloon interior when its
-        // limits are reliable, inset from the black border.
+        // limits are reliable, inset from the black border. Round balloons
+        // keep their round clip; they are never turned into rectangles.
         if (reliable) {
             val inset = maxOf(2f, minOf(balloon.width(), balloon.height()) * 0.015f)
             val clipBounds = RectF(
@@ -526,10 +561,10 @@ fun fireonDrawTranslations(source: Bitmap, blocks: List<FireonBlock>, translatio
                 clipPath.addRect(clipBounds, android.graphics.Path.Direction.CW)
             }
             canvas.clipPath(clipPath)
-            tapes.forEach { canvas.drawRect(it, bg) }
+            tapes.forEach { (rect, color) -> bg.color = color; canvas.drawRect(rect, bg) }
             canvas.restore()
         } else {
-            tapes.forEach { canvas.drawRect(it, bg) }
+            tapes.forEach { (rect, color) -> bg.color = color; canvas.drawRect(rect, bg) }
         }
 
         val lineH = size * spacing
@@ -540,6 +575,73 @@ fun fireonDrawTranslations(source: Bitmap, blocks: List<FireonBlock>, translatio
         }
     }
     return out
+}
+
+
+/**
+ * Lettering, logos and big sound effects are not speech. They read as very
+ * large letters, usually one short shout, with no closed balloon border
+ * around them. Those stay original; translating them paints giant text
+ * over the art.
+ */
+private fun fireonIsLettering(bitmap: Bitmap, block: FireonBlock): Boolean {
+    val pageW = bitmap.width.toFloat().coerceAtLeast(1f)
+    val hugeLetters = block.lineHeight > pageW * 0.055f
+    if (!hugeLetters) return false
+    val (traced, _) = fireonTraceBorder(bitmap, block.box)
+    // A real balloon border around it means speech, however big.
+    return traced == null
+}
+
+/**
+ * Background color right around one line of letters, for text printed
+ * straight on the art with no balloon: sample the ring just outside the
+ * line box and take the median, so the tight tape blends with the local
+ * art instead of becoming a visible block of another color.
+ */
+private fun fireonSampleAroundLine(bitmap: Bitmap, line: Rect): Int {
+    val samples = mutableListOf<Int>()
+    val padX = maxOf(3, (line.width() * 0.06f).toInt())
+    val padY = maxOf(3, (line.height() * 0.35f).toInt())
+    var y = (line.top - padY).coerceAtLeast(0)
+    val yEnd = (line.bottom + padY).coerceAtMost(bitmap.height - 1)
+    while (y <= yEnd) {
+        var x = (line.left - padX).coerceAtLeast(0)
+        val xEnd = (line.right + padX).coerceAtMost(bitmap.width - 1)
+        while (x <= xEnd) {
+            val insideLetters = x in line.left..line.right && y in line.top..line.bottom
+            if (!insideLetters) samples.add(bitmap.getPixel(x, y))
+            x += 3
+        }
+        y += 3
+    }
+    if (samples.isEmpty()) return Color.WHITE
+    val r = samples.map { Color.red(it) }.sorted()[samples.size / 2]
+    val g = samples.map { Color.green(it) }.sorted()[samples.size / 2]
+    val b = samples.map { Color.blue(it) }.sorted()[samples.size / 2]
+    return Color.rgb(r, g, b)
+}
+
+/**
+ * Last resort when even the minimum font does not fit the original space:
+ * shorten the translation itself, dropping filler words first and then
+ * trailing words, instead of deforming the balloon.
+ */
+private fun fireonShorten(text: String): String {
+    val filler = setOf(
+        "muito", "muita", "bem", "já", "então", "realmente", "simplesmente",
+        "apenas", "só", "também", "ainda", "mesmo", "próprio", "própria",
+    )
+    val words = text.split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val withoutFiller = words.filter {
+        it.lowercase().trim('.', ',', '!', '?', '…') !in filler
+    }
+    val kept = if (withoutFiller.size < words.size && withoutFiller.size >= 3) {
+        withoutFiller
+    } else {
+        words.dropLast(1)
+    }
+    return kept.joinToString(" ").trim().ifBlank { text }
 }
 
 /** Median color inside the text box: the balloon fill, letters aside. */
