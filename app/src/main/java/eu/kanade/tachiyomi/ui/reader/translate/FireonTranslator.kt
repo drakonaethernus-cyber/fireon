@@ -84,13 +84,13 @@ fun fireonTranslatedCacheFile(context: Context, path: String): File =
     fireonCacheFile(
         context,
         path + (if (FireonTranslatorPrefs.offline(context)) "#offline" else "#online") +
-            "#classif3tape5linked3contain2nooverlap1" + (if (FireonTranslatorPrefs.inspect(context)) "#inspect1" else ""),
+            "#classif3tape6linked3contain2nooverlap1whitesquare1" + (if (FireonTranslatorPrefs.inspect(context)) "#inspect1" else ""),
     )
 
 fun fireonLoadingCacheFile(context: Context, path: String): File =
     fireonCacheFile(
         context,
-        path + "#loading#classif3tape5linked3contain2nooverlap1" +
+        path + "#loading#classif3tape6linked3contain2nooverlap1whitesquare1" +
             (if (FireonTranslatorPrefs.inspect(context)) "#inspect1" else ""),
     )
 
@@ -1211,7 +1211,11 @@ private fun fireonPlanBlock(
             // It is clipped to the interior: never outside the balloon or
             // box, never over panel, art or a face, and never exaggerated.
             val rect = fireonTapeRect(source, line, balloon, reliable, narration, oval, color)
-            rect to color
+            // Julian's direction: simple white squares over the English
+            // inside the balloon, Portuguese on top, original balloon
+            // preserved visible. The sampled fill above is only used to
+            // find the letter pixels; the painted square is white.
+            rect to if (reliable) Color.WHITE else color
         }
         val bgColor = lineTapes.first().second
         // Residual letter cleanup inside a proven balloon: any English
@@ -1524,15 +1528,12 @@ private fun fireonTapeRect(
     val h = line.height().toFloat().coerceAtLeast(1f)
     val padX = (h * 0.22f).coerceIn(3f, 16f)
     val padY = (h * 0.26f).coerceIn(3f, 16f)
-    val rect = if (narration) {
-        val inset = maxOf(3f, minOf(balloon.width(), balloon.height()) * 0.02f)
-        RectF(
-            balloon.left + inset, line.top - padY,
-            balloon.right - inset, line.bottom + padY,
-        )
-    } else {
-        RectF(line.left - padX, line.top - padY, line.right + padX, line.bottom + padY)
-    }
+    // Tight square on the line's letters for speech and narration
+    // alike: never widened to the full box width, so the original
+    // balloon or box stays visible around the white square.
+    val rect = RectF(
+        line.left - padX, line.top - padY, line.right + padX, line.bottom + padY,
+    )
     if (!reliable) {
         // Even without a proven interior, tape never spills past sane
         // balloon bounds that contain the line: that spill was the beige

@@ -1826,7 +1826,7 @@
     <string name="aurora_greeting_absence_spider">O app quase criou teias de aranha! Obrigado por salvá-lo 🕸️</string>
     <string name="aurora_greeting_absence_training_arc">Seu arco de treinamento na vida real acabou? Mostre as novas habilidades! ⚔️</string>
     <string name="aurora_greeting_absence_amnesia">Você lembra onde parou ou estamos num arco de amnésia? 🤕</string>
-    <string name="aurora_greeting_frequent_touch_grass">Dizem que lá fora tem algo chamado \\"grama\\". Quer tocar nela? 🌱</string>
+    <string name="aurora_greeting_frequent_touch_grass">Dizem que lá fora tem algo chamado \"grama\". Quer tocar nela? 🌱</string>
     <string name="aurora_greeting_frequent_coffee_iv">Precisa de café na veia ou consegue se servir? ☕🩸</string>
     <string name="aurora_greeting_frequent_resident">Seu quarto virtual 2D está pronto. Entre! 🚪</string>
     <string name="aurora_greeting_streak_30">Um mês sem pausas. Um verdadeiro profissional hikki! 🏆</string>
@@ -1834,15 +1834,15 @@
     <string name="aurora_greeting_streak_dedication">Qualquer herói shonen invejaria sua dedicação! 💪</string>
     <string name="aurora_greeting_stats_404_eps">Erro 404: Realidade não encontrada. Só restou anime 🤖</string>
     <string name="aurora_greeting_library_hoarder">Você não vai assistir tudo que adicionou, pode admitir 🤫</string>
-    <string name="aurora_greeting_library_black_hole">Sua lista \\"Planejo Assistir\\" já tem gravidade própria 🌌</string>
+    <string name="aurora_greeting_library_black_hole">Sua lista \"Planejo Assistir\" já tem gravidade própria 🌌</string>
     <string name="aurora_greeting_morning_toast">Corre com a torrada na boca, ou vai se atrasar para o episódio! 🍞🏃‍♀️</string>
     <string name="aurora_greeting_morning_alarm">O melhor despertador é o lançamento de um episódio novo ⏰</string>
     <string name="aurora_greeting_morning_isekai">Mais um dia sem renascer como um slime. Acho que vivemos esta vida 💧</string>
     <string name="aurora_greeting_afternoon_siesta">Hora da sesta! Perfeito para alguns episódios aconchegantes de slice of life 🍰</string>
     <string name="aurora_greeting_afternoon_tea">Hora do chá da tarde com o Clube de Música Leve 🎸</string>
-    <string name="aurora_greeting_evening_boss_defeated">Chefe do dia \\"Responsabilidade\\" derrotado. Pegue o XP e assista anime! 🎮</string>
-    <string name="aurora_greeting_evening_comf">Nível máximo de aconchego atingido. Iniciando protocolo \\"relaxar\\" 🐾</string>
-    <string name="aurora_greeting_evening_dinner">O jantar fica melhor quando alguém grita \\"TATAKAE!\\" 🍽️</string>
+    <string name="aurora_greeting_evening_boss_defeated">Chefe do dia \"Responsabilidade\" derrotado. Pegue o XP e assista anime! 🎮</string>
+    <string name="aurora_greeting_evening_comf">Nível máximo de aconchego atingido. Iniciando protocolo \"relaxar\" 🐾</string>
+    <string name="aurora_greeting_evening_dinner">O jantar fica melhor quando alguém grita \"TATAKAE!\" 🍽️</string>
     <string name="aurora_greeting_night_ninja">Modo ninja ativado: assistindo para ninguém em casa ouvir 🥷</string>
     <string name="aurora_greeting_night_vampire">O sol se pôs, a gente acordou. Bem-vindo, filho da noite 🦇</string>
     <string name="aurora_greeting_night_red_eyes">Seu Sharingan está ativo por falta de sono. Vai dormir! 👁️🩸</string>
@@ -1874,7 +1874,7 @@
     <string name="aurora_greeting_manga_scanlation">Scanlations fresquinhas, ainda com cheiro de pixels! Mergulha 🗞️</string>
     <string name="aurora_greeting_novel_long_title">O título desta light novel é maior que a minha vida... 📜</string>
     <string name="aurora_greeting_novel_imagination">Mergulhando no texto! Imaginação a 100%! 🧠✨</string>
-    <string name="aurora_greeting_novel_one_volume">\\"Só um capítulo\\" — e você já inalou o volume inteiro 📚</string>
+    <string name="aurora_greeting_novel_one_volume">\"Só um capítulo\" — e você já inalou o volume inteiro 📚</string>
     <string name="aurora_greeting_novel_mtl">Lendo MTL? Que o Dao da Compreensão te salve! 🤖</string>
     <string name="aurora_greeting_novel_wall_of_text_2">Aviso: parede de texto à frente. Você consegue! 🧱</string>
     <string name="aurora_greeting_novel_illustration">Aquela única ilustração colorida por volume faz a vida valer a pena 🖼️</string>
@@ -1898,8 +1898,8 @@
     <string name="aurora_greeting_general_thousand_worlds">Mil mundos na ponta dos dedos. Para onde? 🌌</string>
     <string name="aurora_greeting_general_tea_ready">Chaleira no fogo, cobertor pronto? Vamos lá! 🍵</string>
     <string name="aurora_greeting_general_cat_sleeps">Gato dormindo, chá quente, celular carregado. Perfeito 🐈</string>
-    <string name="aurora_greeting_habit_just_one_chapter">\\"Só mais um capítulo.\\" A maior mentira de todas 🤥</string>
-    <string name="aurora_greeting_habit_backlog_crying">Ouviu isso? É sua lista \\"Ler Depois\\" chorando 💧</string>
+    <string name="aurora_greeting_habit_just_one_chapter">\"Só mais um capítulo.\" A maior mentira de todas 🤥</string>
+    <string name="aurora_greeting_habit_backlog_crying">Ouviu isso? É sua lista \"Ler Depois\" chorando 💧</string>
     <string name="aurora_greeting_habit_bookmarks">Seus favoritos estão prestes a estourar de tanta qualidade! 📑</string>
     <string name="aurora_greeting_habit_memory_wipe">Se eu pudesse apagar minha memória para ler isso de novo... 🧠✨</string>
     <string name="aurora_greeting_habit_new_tab">Começando um título novo com outros cinco inacabados? Julgando... mas entendo 👀</string>
@@ -2492,7 +2492,7 @@
     <string name="achievement_secret_persistent_clicker_hint_obvious">Continue tocando onde nada parece acontecer nas configurações ou nas telas.</string>
     <string name="achievement_secret_harem_king_hint_vague">Uma multidão de admiradores está se reunindo.</string>
     <string name="achievement_secret_harem_king_hint_direct">Cerque-se de um certo clichê popular de anime na biblioteca.</string>
-    <string name="achievement_secret_harem_king_hint_obvious">Reúna 20 títulos com o gênero \\'Harém\\'.</string>
+    <string name="achievement_secret_harem_king_hint_obvious">Reúna 20 títulos com o gênero \'Harém\'.</string>
     <string name="achievement_secret_isekai_truck_hint_vague">Cuidado com o tráfego pesado!</string>
     <string name="achievement_secret_isekai_truck_hint_direct">Um portal para outro mundo é aberto por um veículo famoso.</string>
     <string name="achievement_secret_isekai_truck_hint_obvious">Reúna 20 histórias sobre reencarnação em outro mundo (Isekai).</string>
